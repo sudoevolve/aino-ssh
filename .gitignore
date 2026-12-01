@@ -1,0 +1,22 @@
+# 构建产物
+build/
+*.dll
+*.exe
+*.o
+*.obj
+*.ilk
+*.pdb
+
+# 调试 / 中间文件
+*.ppm
+*.log
+__pycache__/
+
+# 编辑器 / 系统
+.vs/
+.vscode/
+.DS_Store
+
+# 本机工具链 / 临时脚本
+.workbuddy/
+*.venv
