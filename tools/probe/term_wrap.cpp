@@ -132,8 +132,9 @@ int main() {
         feed("e\xCC\x81"); terminal.select_all();
         check(terminal.line_text(0) == "e\xCC\x81" && terminal.selected_text().find("e\xCC\x81") == 0,
               "combining codepoint survives drawing data and clipboard extraction");
+        // 上面已经给 e 附加了 1 个组合符，这里再追加 100 个，应完整保留 101 个而不截断。
         for (int i = 0; i < 100; ++i) feed("\xCC\x81");
-        check(terminal.screen_row(0)[0].combining.size() == 100, "long combining sequences are preserved");
+        check(terminal.screen_row(0)[0].combining.size() == 101, "long combining sequences are preserved");
     }
     std::printf("\n%s (%d fails)\n", fails ? "FAILED" : "ALL PASS", fails);
     return fails ? 1 : 0;
