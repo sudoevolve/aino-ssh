@@ -1,5 +1,12 @@
+/**
+ * @file aino.hpp
+ * @brief 单头文件 C++17 跨平台 UI：逻辑坐标、UTF-8 文本、CPU 光栅化与事件驱动窗口。
+ * @note 恰好一个编译单元在包含前定义 AINO_IMPLEMENTATION，其余编译单元直接包含。
+ * Linux 默认 X11；定义 AINO_WAYLAND 选择原生 Wayland，所有编译单元须采用一致后端配置。
+ * @note AINO_HPP / AINO_IMPLEMENTED 是内部包含保护；平台探测宏由头文件生成，不应由应用伪造。
+ */
 // =============================================================================
-//  aino.hpp — 单头文件 C++17 桌面 UI 库
+//  aino.hpp — 单头文件 C++17 跨平台 UI 库
 //
 //  立即模式 API：应用持有状态，Stack 负责顺序布局，Theme 提供语义颜色。
 //  几何图形在 CPU 缓冲内光栅化；文字使用 DirectWrite/GDI、FreeType/X11 或 CoreText。
@@ -15,6 +22,7 @@
 //      Wayland: g++ -std=c++17 -DAINO_WAYLAND main.cpp -ldl -pthread
 //      Clang: clang++ -std=c++17 main.cpp -framework Cocoa -framework CoreText -framework CoreGraphics -framework ImageIO
 //
+//  Android: 保留同级 android/ 目录，运行 python android/build_apk.py。
 //  源码为 UTF-8，MSVC 使用 /utf-8。
 //  静态运行时与平台依赖说明见 docs/wiki/01-quickstart.md。
 //
@@ -30,10 +38,22 @@
 #  pragma execution_character_set("utf-8")
 #endif
 
+/**
+ * @brief 库的主版本整数；接口兼容策略由发行版本说明确定。
+ */
 #define AINO_VERSION_MAJOR 0
+/**
+ * @brief 库的次版本整数。
+ */
 #define AINO_VERSION_MINOR 5
-#define AINO_VERSION_PATCH 4
-#define AINO_VERSION "0.5.4"
+/**
+ * @brief 库的修订版本整数。
+ */
+#define AINO_VERSION_PATCH 6
+/**
+ * @brief 完整版本的字符串字面量。
+ */
+#define AINO_VERSION "0.5.7"
 
 #include <cstdint>
 #include <cstddef>
@@ -43,30 +63,60 @@
 #include <cmath>
 #include <algorithm>
 #include <utility>
+#include <iterator>
 #include <string>
 #include <vector>
-#include <map>
 #include <functional>
-#include <unordered_set>
 
 // -----------------------------------------------------------------------------
 //  平台探测
 // -----------------------------------------------------------------------------
 #if defined(_WIN32) || defined(_WIN64)
+/**
+ * @brief 当前选择 Windows 后端时定义为 1。
+ * @note 由编译平台与 AINO_WAYLAND 配置自动生成。
+ */
 #  define AINO_PLATFORM_WINDOWS 1
 #elif defined(__APPLE__)
+/**
+ * @brief 当前选择 Cocoa 后端时定义为 1。
+ * @note 由编译平台与 AINO_WAYLAND 配置自动生成。
+ */
 #  define AINO_PLATFORM_MACOS 1
+#elif defined(__ANDROID__)
+/** @brief 使用 NativeActivity 的 Android 后端标记，由 __ANDROID__ 自动生成。 */
+// Android 必须在 __linux__ 之前判定：NDK 的 clang 同样定义 __linux__，
+// 不拦住就会误进 X11 分支、链接期找不到 libX11。
+// Android 不定义 AINO_PLATFORM_UNIX：那一条线绑定了 X11/Wayland、fontconfig、
+// posix_spawn 图标子进程和 gdk-pixbuf 图像解码，全部与 Android 无关。
+#  define AINO_PLATFORM_ANDROID 1
 #elif defined(__linux__) || defined(__unix__)
 #  if defined(AINO_WAYLAND)
+/**
+ * @brief 当前选择原生 Wayland 后端时定义为 1。
+ * @note 由编译平台与 AINO_WAYLAND 配置自动生成。
+ */
 #    define AINO_PLATFORM_WAYLAND 1
 #  else
+/**
+ * @brief 当前选择 X11 后端时定义为 1。
+ * @note 由编译平台与 AINO_WAYLAND 配置自动生成。
+ */
 #    define AINO_PLATFORM_X11 1
 #  endif
+/**
+ * @brief Linux/Unix 平台标记，X11 与 Wayland 共用。
+ * @note 由编译平台与 AINO_WAYLAND 配置自动生成。
+ */
 #  define AINO_PLATFORM_UNIX 1
 #else
 #  error "aino: 未支持的平台"
 #endif
 
+/**
+ * @brief aino 桌面 UI 的公共接口；坐标和尺寸默认使用逻辑像素。
+ * @note 字符串默认使用 UTF-8；窗口和 Ui 操作的线程约束见各自声明。
+ */
 namespace aino {
 
 // =============================================================================
@@ -74,29 +124,88 @@ namespace aino {
 // =============================================================================
 
 // 8 位通道颜色。内部混合在 sRGB 空间做（GUI 不追求物理正确的线性混合）。
+/**
+ * @brief 8 位非预乘 RGBA 颜色；通道按 sRGB 数值进行混合。
+ */
 struct Color {
-    uint8_t r = 0, g = 0, b = 0, a = 255;
+    uint8_t r = 0 /**< @brief 红通道，默认 0。 */, g = 0 /**< @brief 绿通道，默认 0。 */, b = 0 /**< @brief 蓝通道，默认 0。 */, a = 255 /**< @brief 不透明度，0 全透明、255 不透明；默认 255。 */;
 
+    /**
+     * @brief 创建不透明黑色。
+     */
     Color() = default;
+    /**
+     * @brief 按通道创建颜色。
+     * @param r_ 红通道，0..255。
+     * @param g_ 绿通道，0..255。
+     * @param b_ 蓝通道，0..255。
+     * @param a_ 不透明度，默认 255。
+     */
     Color(uint8_t r_, uint8_t g_, uint8_t b_, uint8_t a_ = 255) : r(r_), g(g_), b(b_), a(a_) {}
 
     // 0xRRGGBB
+    /**
+     * @brief 从 0xRRGGBB 创建颜色。
+     * @param rgb 低 24 位依次为红、绿、蓝通道。
+     * @param alpha 不透明度，默认 255。
+     * @return 生成的颜色。
+     */
     static Color hex(uint32_t rgb, uint8_t alpha = 255) {
         return Color(uint8_t(rgb >> 16), uint8_t(rgb >> 8), uint8_t(rgb), alpha);
     }
+    /**
+     * @brief 从整数通道创建颜色。
+     * @param r_ 红通道，应为 0..255。
+     * @param g_ 绿通道，应为 0..255。
+     * @param b_ 蓝通道，应为 0..255。
+     * @param a_ 不透明度，应为 0..255，默认 255。
+     * @return 生成的颜色。
+     * @note 参数直接转换为 uint8_t，不做范围钳制。
+     */
     static Color rgba(int r_, int g_, int b_, int a_ = 255) {
         return Color(uint8_t(r_), uint8_t(g_), uint8_t(b_), uint8_t(a_));
     }
     // 全透明，也叫"未设置"哨兵 —— Style 里用它表示"沿用主题默认值"
+    /**
+     * @brief 创建透明的“未设置”哨兵。
+     * @return RGBA 全 0。
+     * @note Style 将 alpha 为 0 的颜色视为沿用组件默认色。
+     */
     static Color none() { return Color(0, 0, 0, 0); }
+    /**
+     * @brief 创建不透明白色。
+     * @return RGB 为 255，alpha 为 255。
+     */
     static Color white() { return Color(255, 255, 255); }
+    /**
+     * @brief 创建不透明黑色。
+     * @return RGB 为 0，alpha 为 255。
+     */
     static Color black() { return Color(0, 0, 0); }
+    /**
+     * @brief 创建全透明黑色。
+     * @return RGBA 全 0，与 none() 数值相同。
+     */
     static Color transparent() { return Color(0, 0, 0, 0); }
 
+    /**
+     * @brief 判断颜色是否被视为透明哨兵。
+     * @return alpha 为 0 时为 true；不检查 RGB。
+     */
     bool is_none() const { return a == 0; }
 
+    /**
+     * @brief 替换 alpha，保留 RGB。
+     * @param alpha 新不透明度，0..255。
+     * @return 修改后的副本，不改变原色。
+     */
     Color with_alpha(uint8_t alpha) const { return Color(r, g, b, alpha); }
     // 按倍率缩放当前 alpha（0..1）—— 名字刻意与 with_alpha 区分，避免 int 实参二义
+    /**
+     * @brief 按倍率缩放现有 alpha。
+     * @param factor 不透明度倍率；结果钳制到 0..255。
+     * @return 保留 RGB 的颜色副本。
+     */
     Color scaled_alpha(float factor) const {
         float v = float(a) * factor;
         if (v < 0.0f) v = 0.0f;
@@ -104,12 +213,23 @@ struct Color {
         return Color(r, g, b, uint8_t(v + 0.5f));
     }
     // alpha 直接给 0..255
+    /**
+     * @brief 用整数设置 alpha 并钳制范围。
+     * @param value 新不透明度；小于 0 按 0，大于 255 按 255。
+     * @return 修改后的颜色副本。
+     */
     Color alpha255(int value) const {
         int v = value < 0 ? 0 : (value > 255 ? 255 : value);
         return Color(r, g, b, uint8_t(v));
     }
 
     // t=0 返回自身，t=1 返回 other
+    /**
+     * @brief 对 RGBA 四通道进行线性插值。
+     * @param other 目标颜色。
+     * @param t 混合比例；不大于 0 返回自身，不小于 1 返回 other。
+     * @return 插值后的颜色。
+     */
     Color mix(const Color& other, float t) const {
         if (t <= 0.0f) return *this;
         if (t >= 1.0f) return other;
@@ -119,17 +239,34 @@ struct Color {
                      uint8_t(b * inv + other.b * t + 0.5f),
                      uint8_t(a * inv + other.a * t + 0.5f));
     }
+    /**
+     * @brief 将 RGB 向白色靠近，保留 alpha。
+     * @param amount 提亮比例，调用方应保证在 0..1。
+     * @return 提亮后的副本。
+     * @note 不钳制 amount；不进行线性光空间转换。
+     */
     Color lighten(float amount) const {
         return Color(uint8_t(r + (255 - r) * amount + 0.5f),
                      uint8_t(g + (255 - g) * amount + 0.5f),
                      uint8_t(b + (255 - b) * amount + 0.5f), a);
     }
+    /**
+     * @brief 按比例降低 RGB，保留 alpha。
+     * @param amount 变暗比例，调用方应保证在 0..1。
+     * @return 变暗后的副本。
+     * @note 不钳制 amount。
+     */
     Color darken(float amount) const {
         return Color(uint8_t(r * (1.0f - amount) + 0.5f),
                      uint8_t(g * (1.0f - amount) + 0.5f),
                      uint8_t(b * (1.0f - amount) + 0.5f), a);
     }
     // 将本色合成到不透明 base 上；半透明颜色判断前景对比度前应先合成。
+    /**
+     * @brief 将自身合成到不透明底色上。
+     * @param base 不透明底色；其 alpha 不参与合成。
+     * @return alpha 固定为 255 的合成色。
+     */
     Color over(const Color& base) const {
         if (a == 255) return *this;
         const float t = float(a) / 255.0f;
@@ -141,21 +278,63 @@ struct Color {
 
     // 感知亮度 0..1，用于自动判断该配深色还是浅色前景
     // 注意：不含 alpha。半透明色要先 over(底色) 再量（见上）。
+    /**
+     * @brief 计算 RGB 的加权亮度。
+     * @return 约在 0..1 的亮度，不计 alpha。
+     * @note 半透明颜色需先 over() 到实际底色，才适合比较可读性。
+     */
     float luminance() const {
         return (0.2126f * r + 0.7152f * g + 0.0722f * b) / 255.0f;
     }
+    /**
+     * @brief 打包 RGB 为 0xRRGGBB。
+     * @return 不包含 alpha 的低 24 位颜色。
+     */
     uint32_t rgb24() const { return (uint32_t(r) << 16) | (uint32_t(g) << 8) | uint32_t(b); }
 
+    /**
+     * @brief 逐通道比较颜色。
+     * @param o 待比较颜色。
+     * @return RGBA 全部相等时为 true。
+     */
     bool operator==(const Color& o) const { return r == o.r && g == o.g && b == o.b && a == o.a; }
+    /**
+     * @brief 判断颜色是否存在不同通道。
+     * @param o 待比较颜色。
+     * @return 至少一个 RGBA 通道不同时为 true。
+     */
     bool operator!=(const Color& o) const { return !(*this == o); }
 };
 
 // 解码后的 RGBA 像素（非预乘 alpha）；加载一次，跨帧复用。
+/**
+ * @brief 拥有解码后 RGBA 像素的图像值；加载后可跨帧复用。
+ */
 struct Image {
-    int width = 0, height = 0;
+    int width = 0 /**< @brief 像素宽度，默认 0；不是逻辑尺寸。 */, height = 0 /**< @brief 像素高度，默认 0；不是逻辑尺寸。 */;
+    /**
+     * @brief 按行存储的非预乘 RGBA8 数据，长度须为 width × height × 4。
+     */
     std::vector<uint8_t> pixels;
+    /**
+     * @brief 从文件解码图像。
+     * @param path UTF-8 文件路径；支持的格式由平台解码器决定。
+     * @param error 可选错误输出，默认 nullptr。
+     * @return 加载成功为 true，失败为 false。
+     * @note 图像尺寸和像素数量受 valid() 的边界限制；GIF 只加载首帧。
+     */
     bool load(const std::string& path, std::string* error = nullptr);
+    /**
+     * @brief 从当前 Windows 模块的资源加载图像。
+     * @param resource_id 图像资源的整数 ID。
+     * @param error 可选错误输出，默认 nullptr。
+     * @return 加载成功为 true；不支持资源加载的平台返回 false。
+     */
     bool load_resource(int resource_id, std::string* error = nullptr);
+    /**
+     * @brief 检查尺寸与像素数组是否构成受支持的 RGBA 图像。
+     * @return 每边在 1..16384、总像素不超过 67108864 且数组长度精确匹配时为 true。
+     */
     bool valid() const {
         return width > 0 && height > 0 && width <= 16384 && height <= 16384 &&
                uint64_t(width) * uint64_t(height) <= 67108864u &&
@@ -163,49 +342,172 @@ struct Image {
     }
 };
 
-/** @brief 当前可执行文件的 UTF-8 目录，含末尾分隔符；无法取得时返回空字符串。
+/**
+ * @brief 取得当前可执行文件所在目录。
+ * @return UTF-8 目录路径，含末尾分隔符；无法取得时返回空字符串。
  */
 std::string executable_directory();
 
+/**
+ * @brief 逻辑坐标或二维尺寸；默认两分量为 0。
+ */
 struct Vec2 {
-    float x = 0, y = 0;
+    float x = 0 /**< @brief 横向分量，默认 0。 */, y = 0 /**< @brief 纵向分量，默认 0。 */;
+    /**
+     * @brief 创建零向量。
+     */
     Vec2() = default;
+    /**
+     * @brief 创建二维值。
+     * @param x_ 横向分量。
+     * @param y_ 纵向分量。
+     */
     Vec2(float x_, float y_) : x(x_), y(y_) {}
+    /**
+     * @brief 按分量相加。
+     * @param o 另一向量。
+     * @return 新的和向量，不修改自身。
+     */
     Vec2 operator+(const Vec2& o) const { return Vec2(x + o.x, y + o.y); }
+    /**
+     * @brief 按分量相减。
+     * @param o 另一向量。
+     * @return 新的差向量，不修改自身。
+     */
     Vec2 operator-(const Vec2& o) const { return Vec2(x - o.x, y - o.y); }
+    /**
+     * @brief 将两分量乘以同一系数。
+     * @param s 缩放系数。
+     * @return 缩放后的新向量。
+     */
     Vec2 operator*(float s) const { return Vec2(x * s, y * s); }
 };
 
+/**
+ * @brief 左上角加宽高的逻辑矩形；构造和几何变换不自动校验或钳制尺寸。
+ */
 struct Rect {
-    float x = 0, y = 0, w = 0, h = 0;
+    float x = 0 /**< @brief 左边位置，默认 0。 */, y = 0 /**< @brief 顶边位置，默认 0。 */, w = 0 /**< @brief 宽度，默认 0；小于等于 0 视为空。 */, h = 0 /**< @brief 高度，默认 0；小于等于 0 视为空。 */;
 
+    /**
+     * @brief 创建原点处的空矩形。
+     */
     Rect() = default;
+    /**
+     * @brief 由左上角与尺寸创建矩形。
+     * @param x_ 左边位置。
+     * @param y_ 顶边位置。
+     * @param w_ 宽度，不自动钳制。
+     * @param h_ 高度，不自动钳制。
+     */
     Rect(float x_, float y_, float w_, float h_) : x(x_), y(y_), w(w_), h(h_) {}
+    /**
+     * @brief 由四条边创建矩形。
+     * @param l 左边。
+     * @param t 顶边。
+     * @param r 右边。
+     * @param b 底边。
+     * @return 宽高分别为 r-l、b-t 的矩形。
+     */
     static Rect from_ltrb(float l, float t, float r, float b) { return Rect(l, t, r - l, b - t); }
+    /**
+     * @brief 以指定中心创建矩形。
+     * @param cx 水平中心。
+     * @param cy 垂直中心。
+     * @param w 宽度。
+     * @param h 高度。
+     * @return 居中后的矩形，不钳制尺寸。
+     */
     static Rect centered(float cx, float cy, float w, float h) {
         return Rect(cx - w * 0.5f, cy - h * 0.5f, w, h);
     }
 
+    /**
+     * @brief 读取左边位置。
+     * @return x。
+     */
     float left()   const { return x; }
+    /**
+     * @brief 读取顶边位置。
+     * @return y。
+     */
     float top()    const { return y; }
+    /**
+     * @brief 读取右边位置。
+     * @return x+w。
+     */
     float right()  const { return x + w; }
+    /**
+     * @brief 读取底边位置。
+     * @return y+h。
+     */
     float bottom() const { return y + h; }
+    /**
+     * @brief 读取水平中心。
+     * @return x+w/2。
+     */
     float cx()     const { return x + w * 0.5f; }
+    /**
+     * @brief 读取垂直中心。
+     * @return y+h/2。
+     */
     float cy()     const { return y + h * 0.5f; }
 
+    /**
+     * @brief 判断矩形是否没有正面积。
+     * @return 宽或高不大于 0 时为 true。
+     */
     bool empty() const { return w <= 0.0f || h <= 0.0f; }
+    /**
+     * @brief 判断点是否处于半开矩形内。
+     * @param px 点的横坐标。
+     * @param py 点的纵坐标。
+     * @return 包含左、上边界，但不包含右、下边界。
+     */
     bool contains(float px, float py) const {
         return px >= x && px < x + w && py >= y && py < y + h;
     }
+    /**
+     * @brief 判断二维点是否处于半开矩形内。
+     * @param p 待检查点。
+     * @return 等同于 contains(p.x, p.y)。
+     */
     bool contains(const Vec2& p) const { return contains(p.x, p.y); }
+    /**
+     * @brief 判断两个有效矩形是否有重叠区域。
+     * @param o 另一矩形，调用方应先排除空矩形。
+     * @return 边界仅相切时为 false。
+     */
     bool intersects(const Rect& o) const {
         return !(o.x >= right() || o.right() <= x || o.y >= bottom() || o.bottom() <= y);
     }
+    /**
+     * @brief 四边向内缩进相同距离。
+     * @param d 缩进量；负数向外扩张。
+     * @return 新矩形，不修改自身。
+     * @note 尺寸可能变为负值，不自动钳制。
+     */
     Rect inset(float d) const { return Rect(x + d, y + d, w - 2 * d, h - 2 * d); }
+    /**
+     * @brief 按水平和垂直距离缩进。
+     * @param dx 左右各缩进的距离。
+     * @param dy 上下各缩进的距离。
+     * @return 新矩形，尺寸不自动钳制。
+     */
     Rect inset(float dx, float dy) const { return Rect(x + dx, y + dy, w - 2 * dx, h - 2 * dy); }
     // 向外扩张，等价于 inset(-d)。
+    /**
+     * @brief 向外扩张四边。
+     * @param d 每边扩张量；负数向内收缩。
+     * @return 等同于 inset(-d) 的新矩形。
+     */
     Rect outset(float d) const { return Rect(x - d, y - d, w + 2 * d, h + 2 * d); }
     // 交集；不重叠的维度归零，结果满足 empty()。
+    /**
+     * @brief 求两矩形的交集。
+     * @param o 另一矩形。
+     * @return 不相交的维度归零，结果可用 empty() 判断。
+     */
     Rect intersect(const Rect& o) const {
         const float x0 = x > o.x ? x : o.x;
         const float y0 = y > o.y ? y : o.y;
@@ -214,46 +516,118 @@ struct Rect {
         return Rect(x0, y0, x1 > x0 ? x1 - x0 : 0.0f, y1 > y0 ? y1 - y0 : 0.0f);
     }
     // 在当前矩形内居中指定尺寸的子矩形，不修改自身。
+    /**
+     * @brief 在当前矩形内垂直居中指定高度。
+     * @param h_ 子矩形高度。
+     * @return 保留原 x、w 的新矩形；允许超出原区域。
+     */
     Rect center_y(float h_) const { return Rect(x, y + (h - h_) * 0.5f, w, h_); }
+    /**
+     * @brief 在当前矩形内水平居中指定宽度。
+     * @param w_ 子矩形宽度。
+     * @return 保留原 y、h 的新矩形；允许超出原区域。
+     */
     Rect center_x(float w_) const { return Rect(x + (w - w_) * 0.5f, y, w_, h); }
+    /**
+     * @brief 在当前矩形内居中指定尺寸。
+     * @param w_ 子矩形宽度。
+     * @param h_ 子矩形高度。
+     * @return 新矩形，不自动限制到父区域。
+     */
     Rect center(float w_, float h_) const { return Rect(x + (w - w_) * 0.5f, y + (h - h_) * 0.5f, w_, h_); }
 
+    /**
+     * @brief 按两个分量平移。
+     * @param dx 水平偏移。
+     * @param dy 垂直偏移。
+     * @return 尺寸不变的新矩形。
+     */
     Rect offset(float dx, float dy) const { return Rect(x + dx, y + dy, w, h); }
+    /**
+     * @brief 按向量平移。
+     * @param d 平移向量。
+     * @return 尺寸不变的新矩形。
+     */
     Rect offset(const Vec2& d) const { return Rect(x + d.x, y + d.y, w, h); }
+    /**
+     * @brief 等距向外扩张。
+     * @param d 每边扩张量。
+     * @return 等同于 inset(-d)，不修改自身。
+     */
     Rect expand(float d) const { return inset(-d); }
     // 返回切下的条带，并从自身移除对应区域。
+    /**
+     * @brief 从左侧切下一条带，并修改当前矩形。
+     * @param amount 条带厚度；应在 0 与当前宽度之间。
+     * @return 切下的条带。
+     * @note 不自动钳制，越界厚度会使剩余矩形尺寸为负。
+     */
     Rect cut_left(float amount) { Rect r(x, y, amount, h); x += amount; w -= amount; return r; }
+    /**
+     * @brief 从右侧切下一条带，并修改当前矩形。
+     * @param amount 条带厚度；应在 0 与当前宽度之间。
+     * @return 切下的条带。
+     * @note 不自动钳制，越界厚度会使剩余矩形尺寸为负。
+     */
     Rect cut_right(float amount) { w -= amount; return Rect(x + w, y, amount, h); }
+    /**
+     * @brief 从顶部切下一条带，并修改当前矩形。
+     * @param amount 条带厚度；应在 0 与当前高度之间。
+     * @return 切下的条带。
+     * @note 不自动钳制，越界厚度会使剩余矩形尺寸为负。
+     */
     Rect cut_top(float amount) { Rect r(x, y, w, amount); y += amount; h -= amount; return r; }
+    /**
+     * @brief 从底部切下一条带，并修改当前矩形。
+     * @param amount 条带厚度；应在 0 与当前高度之间。
+     * @return 切下的条带。
+     * @note 不自动钳制，越界厚度会使剩余矩形尺寸为负。
+     */
     Rect cut_bottom(float amount) { h -= amount; return Rect(x, y + h, w, amount); }
 };
 
-enum class Align  { Left, Center, Right };
-enum class VAlign { Top, Middle, Bottom };
+/**
+ * @brief 文字的水平对齐方式。
+ */
+enum class Align  { Left /**< @brief 左对齐。 */, Center /**< @brief 水平居中。 */, Right /**< @brief 右对齐。 */ };
+/**
+ * @brief 文字的垂直对齐方式。
+ */
+enum class VAlign { Top /**< @brief 顶对齐。 */, Middle /**< @brief 垂直居中。 */, Bottom /**< @brief 底对齐。 */ };
 
 // 鼠标光标形状
-enum class Cursor { Arrow, Hand, IBeam, ResizeH, ResizeV, Text };
+/**
+ * @brief 指针形状提示，由平台映射为系统光标。
+ */
+enum class Cursor { Arrow /**< @brief 普通指针。 */, Hand /**< @brief 可点击目标的手形。 */, IBeam /**< @brief 文字插入光标。 */, ResizeH /**< @brief 水平调整尺寸。 */, ResizeV /**< @brief 垂直调整尺寸。 */, Text /**< @brief 文本选择光标。 */ };
 
-/** @brief 系统符号：Windows 使用 Segoe Fluent Icons，macOS 使用 SF Symbols。 */
+/**
+ * @brief 平台系统图标的语义标识。
+ * @note Windows 使用 Segoe Fluent Icons，macOS 使用 SF Symbols；绘制失败可由 system_icon() 返回值判断。
+ */
 enum class SystemIcon {
-    Pointer, Text, Toggle, Slider, Segment, Menu, Calendar, Palette, Bell, Table,
-    Chart, Loader, Card, Navigation, List, Copy, Star, More, Upload, Download,
-    Edit, Trash, Prev, Next, Moon, Sun, Auto, Close, Eye, Plus, Folder,
-    Search, ChevronDown, ChevronUp, Check, Minus, Settings, Network, Image, Info, Warning, People,
-    Play, Pause, PreviousTrack, NextTrack, Shuffle, RepeatOne, RepeatAll, Timer, Count
+    Pointer /**< @brief 指针与选择。 */, Text /**< @brief 文本。 */, Toggle /**< @brief 开关。 */, Slider /**< @brief 滑杆。 */, Segment /**< @brief 分段选择。 */, Menu /**< @brief 菜单。 */, Calendar /**< @brief 日历。 */, Palette /**< @brief 调色。 */, Bell /**< @brief 通知。 */, Table /**< @brief 表格。 */,
+    Chart /**< @brief 图表。 */, Loader /**< @brief 加载。 */, Card /**< @brief 卡片。 */, Navigation /**< @brief 导航。 */, List /**< @brief 列表。 */, Copy /**< @brief 复制。 */, Star /**< @brief 收藏与星标。 */, More /**< @brief 更多操作。 */, Upload /**< @brief 上传。 */, Download /**< @brief 下载。 */,
+    Edit /**< @brief 编辑。 */, Trash /**< @brief 删除。 */, Prev /**< @brief 向前导航。 */, Next /**< @brief 向后导航。 */, Moon /**< @brief 深色外观。 */, Sun /**< @brief 浅色外观。 */, Auto /**< @brief 自动外观。 */, Close /**< @brief 关闭。 */, Eye /**< @brief 显示内容。 */, Plus /**< @brief 添加。 */, Folder /**< @brief 文件夹。 */,
+    Search /**< @brief 搜索。 */, ChevronDown /**< @brief 展开或向下。 */, ChevronUp /**< @brief 收起或向上。 */, Check /**< @brief 勾选。 */, Minus /**< @brief 移除或减少。 */, Settings /**< @brief 设置。 */, Network /**< @brief 网络。 */, Image /**< @brief 图像。 */, Info /**< @brief 信息。 */, Warning /**< @brief 警告。 */, People /**< @brief 用户或群组。 */,
+    Play /**< @brief 播放。 */, Pause /**< @brief 暂停。 */, PreviousTrack /**< @brief 上一首。 */, NextTrack /**< @brief 下一首。 */, Shuffle /**< @brief 随机播放。 */, RepeatOne /**< @brief 单曲循环。 */, RepeatAll /**< @brief 列表循环。 */, Timer /**< @brief 计时。 */, Count /**< @brief 数量哨兵，不是可绘制图标。 */
 };
 
 // 键盘修饰键 / 常用键位（与平台无关的抽象码）
+/**
+ * @brief 跨平台特殊键码；字母和数字使用其大写 ASCII 键码。
+ * @note 键状态数组下标必须在 [0, KEY_COUNT)；字符输入应读取 Input::text_input，不能从键码还原文本。
+ */
 enum Key {
-    KEY_NONE = 0,
-    KEY_BACKSPACE = 8, KEY_TAB = 9, KEY_ENTER = 13, KEY_ESC = 27, KEY_SPACE = 32,
-    KEY_DELETE = 127,
-    KEY_LEFT = 0x1000, KEY_RIGHT, KEY_UP, KEY_DOWN,
-    KEY_HOME, KEY_END, KEY_PAGEUP, KEY_PAGEDOWN,
-    KEY_SHIFT, KEY_CTRL, KEY_ALT, KEY_SUPER,
-    KEY_F1, KEY_F2, KEY_F3, KEY_F4, KEY_F5, KEY_F6,
-    KEY_F7, KEY_F8, KEY_F9, KEY_F10, KEY_F11, KEY_F12,
-    KEY_COUNT
+    KEY_NONE = 0 /**< @brief 未识别的键。 */,
+    KEY_BACKSPACE = 8 /**< @brief 向前删除。 */, KEY_TAB = 9 /**< @brief 焦点遍历键。 */, KEY_ENTER = 13 /**< @brief 确认或换行键。 */, KEY_ESC = 27 /**< @brief 取消键。 */, KEY_SPACE = 32 /**< @brief 空格或激活键。 */,
+    KEY_DELETE = 127 /**< @brief 向后删除。 */,
+    KEY_LEFT = 0x1000 /**< @brief 左方向键。 */, KEY_RIGHT /**< @brief 右方向键。 */, KEY_UP /**< @brief 上方向键。 */, KEY_DOWN /**< @brief 下方向键。 */,
+    KEY_HOME /**< @brief 行首或起始位置。 */, KEY_END /**< @brief 行尾或末尾位置。 */, KEY_PAGEUP /**< @brief 向前翻页。 */, KEY_PAGEDOWN /**< @brief 向后翻页。 */,
+    KEY_SHIFT /**< @brief Shift 修饰键。 */, KEY_CTRL /**< @brief Ctrl 修饰键。 */, KEY_ALT /**< @brief Alt 修饰键。 */, KEY_SUPER /**< @brief Command / Windows 修饰键。 */,
+    KEY_F1 /**< @brief F1 功能键。 */, KEY_F2 /**< @brief F2 功能键。 */, KEY_F3 /**< @brief F3 功能键。 */, KEY_F4 /**< @brief F4 功能键。 */, KEY_F5 /**< @brief F5 功能键。 */, KEY_F6 /**< @brief F6 功能键。 */,
+    KEY_F7 /**< @brief F7 功能键。 */, KEY_F8 /**< @brief F8 功能键。 */, KEY_F9 /**< @brief F9 功能键。 */, KEY_F10 /**< @brief F10 功能键。 */, KEY_F11 /**< @brief F11 功能键。 */, KEY_F12 /**< @brief F12 功能键。 */,
+    KEY_COUNT /**< @brief 键状态数组的容量边界，不可用作下标。 */
 };
 
 // =============================================================================
@@ -264,53 +638,155 @@ enum Key {
 //
 //  设计资料与实现映射见 docs/macos27/README.md。
 // =============================================================================
+/**
+ * @brief 所有组件共享的语义颜色与尺寸；通常从 light() 或 dark() 创建完整配色。
+ */
 struct Theme {
     // ---- macOS 原生语义色 ----
+    /**
+     * @brief 强调色；使用 set_tint() 可同步依赖它的前景、焦点环与选中行。
+     */
     Color tint;                  // controlAccentColor（系统强调色，默认蓝）
+    /**
+     * @brief 强调色背景上的前景色。
+     */
     Color tint_foreground;       // 强调色上的文字（alternateSelectedControlText）
 
+    /**
+     * @brief 主要文字色。
+     */
     Color label;                 // labelColor        85% 前景
+    /**
+     * @brief 次级说明文字色。
+     */
     Color label2;                // secondaryLabelColor  50~55%
+    /**
+     * @brief 弱提示文字色。
+     */
     Color label3;                // tertiaryLabelColor   25%
+    /**
+     * @brief 更低强调层级的文字色。
+     */
     Color label4;                // quaternaryLabelColor 10%
 
+    /**
+     * @brief 分隔线颜色。
+     */
     Color separator;             // separatorColor    10%
+    /**
+     * @brief 窗口背景色；is_dark() 以此亮度判断外观。
+     */
     Color window_bg;             // windowBackgroundColor
+    /**
+     * @brief 表格、浏览区等控件的大面积背景色。
+     */
     Color control_bg;            // controlBackgroundColor（表格/浏览器等大面）
+    /**
+     * @brief 侧栏背景色。
+     */
     Color sidebar_bg;            // 侧边栏材质（本库不做玻璃，取不透明等价色）
 
+    /**
+     * @brief 最低强调层级的文字色。
+     */
     Color label5;                // quinaryLabelColor   5%
 
     // 控件表面的半透明填充 —— Apple 的 Fills - Opaque 五级（10 / 8 / 5 / 3 / 2%）
     // 标准按钮面 = fill（10%），悬停/按下靠往上叠一层 fill3 / fill4，
     // 这样任意底色上都成立，和系统控件的行为一致。
+    /**
+     * @brief 主要控件填充色。
+     */
     Color fill;                  // Fills - Opaque/Primary   10%
+    /**
+     * @brief 第二级填充色。
+     */
     Color fill2;                 // Secondary                 8%
+    /**
+     * @brief 第三级填充色。
+     */
     Color fill3;                 // Tertiary                  5%
+    /**
+     * @brief 第四级填充色。
+     */
     Color fill4;                 // Quaternary                3%
+    /**
+     * @brief 第五级填充色。
+     */
     Color fill5;                 // Quinary                   2%
+    /**
+     * @brief 悬停填充色。
+     */
     Color fill_hover;
+    /**
+     * @brief 按下填充色。
+     */
     Color fill_press;
+    /**
+     * @brief 进度条和滑杆的轨道色。
+     */
     Color track;                 // 进度条/滑块轨道
+    /**
+     * @brief 面板和浮层的阴影色。
+     */
     Color shadow_color;          // 弹层投影
 
     // ---- 其余系统面 ----
+    /**
+     * @brief 标题区域背景色。
+     */
     Color title_bg;              // 标题栏（Materials - Controls/Title Bar）
+    /**
+     * @brief 弹出面板背景色。
+     */
     Color popover_bg;            // 弹层底（Materials/Thick）
+    /**
+     * @brief 悬停提示背景色。
+     */
     Color tooltip_bg;            // 气泡底
+    /**
+     * @brief 悬停提示描边色。
+     */
     Color tooltip_stroke;        // 气泡内描边（暗色才有）
+    /**
+     * @brief 滚动条滑块色。
+     */
     Color scrollbar;             // 滚动条滑块
+    /**
+     * @brief 激活状态的选中行底色。
+     */
     Color table_sel;             // 表格选中行（Active）
+    /**
+     * @brief 失焦状态的选中行底色。
+     */
     Color table_sel_inactive;    // 表格选中行（失焦）
+    /**
+     * @brief 表格交替行底色。
+     */
     Color row_alt;               // 表格隔行底色
+    /**
+     * @brief 模态遮罩的语义颜色。
+     */
     Color overlay;               // 模态遮罩
 
     // ---- 强调色板（macOS 27 Accents 变量集）----
-    Color blue, red, orange, yellow, green, mint, teal, cyan, indigo, purple, pink, brown, gray;
+    Color blue /**< @brief 蓝色语义色。 */, red /**< @brief 红色语义色。 */, orange /**< @brief 橙色语义色。 */, yellow /**< @brief 黄色语义色。 */, green /**< @brief 绿色语义色。 */, mint /**< @brief 薄荷色语义色。 */, teal /**< @brief 蓝绿色语义色。 */, cyan /**< @brief 青色语义色。 */, indigo /**< @brief 靛蓝语义色。 */, purple /**< @brief 紫色语义色。 */, pink /**< @brief 粉色语义色。 */, brown /**< @brief 棕色语义色。 */, gray /**< @brief 灰色语义色。 */;
 
+    /**
+     * @brief 分组卡片背景色。
+     */
     Color card_bg;               // 分组卡片表面
+    /**
+     * @brief 危险色背景上的文字色。
+     */
     Color on_red;                // 危险色上的文字
+    /**
+     * @brief 输入框边框色。
+     */
     Color input_border;
+    /**
+     * @brief 键盘焦点环颜色。
+     */
     Color focus_ring;
 
     // 度量 —— macOS 27 控件刻度（参考资料 Sizes 变量集，Medium 为默认档）
@@ -318,44 +794,112 @@ struct Theme {
     //   字号：macOS 正文 13pt（不是 iOS 的 17pt），行高 16 = size + 3
     //   控件高度：Global/Height = 16 / 20 / 24 / 28 / 36
     //   按钮内边距：水平 7/10/16/16/16，垂直 2/3/4/6/10
+    /**
+     * @brief 标准控件圆角半径，默认 6 个逻辑像素。
+     */
     float radius      = 6.0f;   // 标准控件圆角矩形（Medium）
+    /**
+     * @brief 小控件圆角半径，默认 4。
+     */
     float radius_sm   = 4.0f;   // 小徽标 / 迷你控件（Mini 4、Small 5、Medium 6）
+    /**
+     * @brief 面板和菜单圆角半径，默认 10。
+     */
     float radius_lg   = 10.0f;  // 面板 / 菜单 / 弹层（同心 = 父半径 − 内边距）
+    /**
+     * @brief 分组与工作表圆角半径，默认 12。
+     */
     float radius_xl   = 12.0f;  // Group Box / Sheet（Figma 的 Group Box 是 r12）
+    /**
+     * @brief 胶囊形圆角请求值，默认 9999；绘制时按几何尺寸处理。
+     */
     float radius_full = 9999.0f;
 
+    /**
+     * @brief 默认正文字号，默认 13 个逻辑像素。
+     */
     float font_size   = 13.0f;  // Body
+    /**
+     * @brief 主题行高度量，默认 16；实际文本行高应使用 Ui::line_height() 测量。
+     */
     float line_height = 16.0f;
 
+    /**
+     * @brief 主题水平内边距，默认 16；各控件可有自身默认。
+     */
     float pad_x       = 16.0f;  // Button/Padding - Horizontal (Medium)
+    /**
+     * @brief 主题垂直内边距，默认 4；各控件可有自身默认。
+     */
     float pad_y       = 4.0f;   // Button/Vertical Padding (Medium)
 
     // 5 档控制尺寸（Mini / Small / Medium / Large / XL），组件按尺寸查表用。
     // 下标 0=mini 1=small 2=medium 3=large 4=xl
+    /**
+     * @brief Mini、Small、Medium、Large、XL 五档高度，默认 16/20/24/28/36。
+     */
     float size_h[5]     = {16.0f, 20.0f, 24.0f, 28.0f, 36.0f};
+    /**
+     * @brief 五档圆角半径，默认 4/5/6/7/9。
+     */
     float size_radius[5]= {4.0f, 5.0f, 6.0f, 7.0f, 9.0f};
+    /**
+     * @brief 五档字号，默认 10/11/13/13/13。
+     */
     float size_font[5]  = {10.0f, 11.0f, 13.0f, 13.0f, 13.0f};
+    /**
+     * @brief 五档行高，默认 13/14/16/16/16。
+     */
     float size_line[5]  = {13.0f, 14.0f, 16.0f, 16.0f, 16.0f};
+    /**
+     * @brief 五档水平内边距，默认 7/10/16/16/16。
+     */
     float size_padx[5]  = {7.0f, 10.0f, 16.0f, 16.0f, 16.0f};
+    /**
+     * @brief 五档垂直内边距，默认 2/3/4/6/10。
+     */
     float size_pady[5]  = {2.0f, 3.0f, 4.0f, 6.0f, 10.0f};
 
     // 连续圆角强度（Apple / Figma cornerSmoothing）。0 = 纯圆弧，1 = 最"方"的连续圆角。
     // macOS 的控件、面板、菜单一律 0.6 —— 这一项不改，色值全对也还是 Web 味。
+    /**
+     * @brief 连续圆角强度，使用 0..1，默认 0.6；0 为圆弧圆角。
+     */
     float corner_smoothing = 0.6f;
 
     // 凹槽底（Segmented 轨道、输入框内壁）：浅色下压一层 8% 黑，深色下必须换
     // 8% 白 —— 深色窗口本身已经接近纯黑，再压黑等于什么都没画，控件会"消失"。
+    /**
+     * @brief 取得与当前明暗外观适配的凹槽底色。
+     * @return 深色外观为低透明度白色，浅色外观为低透明度黑色。
+     */
     Color track_well() const {
         return window_bg.luminance() < 0.5f ? Color(255, 255, 255, 20) : Color(0, 0, 0, 20);
     }
+    /**
+     * @brief 以窗口背景亮度判断是否为深色外观。
+     * @return window_bg.luminance() 小于 0.5 时为 true。
+     */
     bool is_dark() const { return window_bg.luminance() < 0.5f; }
 
+    /**
+     * @brief 比例字体家族；空串使用平台默认字体。
+     */
     std::string font_family;    // 空 = 用平台默认无衬线字体
+    /**
+     * @brief 等宽字体家族；空串使用平台默认等宽字体。
+     */
     std::string font_family_mono;
 
     // 值比较：Window::set_theme 用它判断"主题真的变了吗"。
     // 没有它，在帧回调里每帧调用 set_theme（很自然的写法：切主题后让本帧就用新配色）
     // 会无条件要帧 → 主循环再也回不到 WaitMessage → 空闲吃满一个核。
+    /**
+     * @brief 逐字段比较主题。
+     * @param o 另一主题。
+     * @return 所有语义色、尺寸、字体设置相等时为 true。
+     * @note 浮点字段使用精确比较，用于避免重复 set_theme() 引发更新。
+     */
     bool same_as(const Theme& o) const {
         auto ceq = [](const Color& a, const Color& b) {
             return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a;
@@ -397,6 +941,12 @@ struct Theme {
 
     // 同步强调色、前景、焦点环和选中行。
     // 由应用保存选择，再对当前 light()/dark() 主题调用，避免外观切换丢失强调色。
+    /**
+     * @brief 设置强调色并同步相关语义色。
+     * @param color 新的强调色。
+     * @return 当前主题自身，支持链式调用。
+     * @note 同步 tint、tint_foreground、focus_ring 和 table_sel；切换外观后须对新主题重新应用。
+     */
     Theme& set_tint(const Color& color) {
         tint = color;
         tint_foreground = color.luminance() > 0.55f ? Color(0, 0, 0, 217) : Color::white();
@@ -406,8 +956,16 @@ struct Theme {
     }
 
     // 浅色：窗口底 #FFFFFF，文字 85% 黑，强调色蓝
+    /**
+     * @brief 创建完整浅色主题。
+     * @return 默认蓝色强调、浅色背景的主题值。
+     */
     static Theme light();
     // 深色：窗口底 #1E1E1E，文字 85% 白
+    /**
+     * @brief 创建完整深色主题。
+     * @return 默认蓝色强调、深色背景的主题值。
+     */
     static Theme dark();
 };
 
@@ -416,123 +974,444 @@ struct Theme {
 //    每种组件会读取它关心的字段；未被设置的字段（Color::none / 负数值）
 //    表示"沿用主题默认"。
 // =============================================================================
+/**
+ * @brief 一次组件调用的可选修饰；仅组件实际读取的属性生效，链式方法返回自身。
+ */
 struct Style {
     // --- 通用外观 ---
+    /**
+     * @brief 背景色；默认 none()，由组件选择默认背景。
+     */
     Color bg      = Color::none();
+    /**
+     * @brief 前景色；默认 none()，由组件选择默认文字或图标色。
+     */
     Color fg      = Color::none();
+    /**
+     * @brief 边框颜色；默认 none()，是否采用主题边框由组件决定。
+     */
     Color border_color = Color::none();
+    /**
+     * @brief 描边宽度；默认 -1，交由组件处理其默认边框。
+     */
     float border_width = -1.0f;   // <0 = 不描边（除非组件自身有默认描边）
+    /**
+     * @brief 圆角半径；默认 -1，使用组件默认圆角。
+     */
     float radius  = -1.0f;
+    /**
+     * @brief 水平内边距；默认 -1，使用组件默认值，并非所有组件读取此字段。
+     */
     float pad_x   = -1.0f;
+    /**
+     * @brief 垂直内边距；默认 -1，使用组件默认值。
+     */
     float pad_y   = -1.0f;
+    /**
+     * @brief 字号；默认 -1，使用组件默认字号，单位为逻辑像素。
+     */
     float font_size = -1.0f;
+    /**
+     * @brief 字重；默认 -1，使用组件默认；通常使用 100..900。
+     */
     int   font_weight = -1;       // 100..900, -1 = 默认；>=600 走粗体
+    /**
+     * @brief 斜体请求，默认 false；由实际文本绘制路径决定是否支持。
+     */
     bool  italic  = false;
+    /**
+     * @brief 单行输入的掩码开关，默认 false；只影响显示，不加密原字符串。
+     */
     bool  password = false;      // 单行输入以圆点显示，编辑值保持原文
+    /**
+     * @brief 禁用交互，默认 false；组件自行绘制禁用外观。
+     */
     bool  disabled = false;
 
     // --- 组件语义变体 ---
-    enum Variant { Default, Secondary, Outline, Ghost, Destructive, Link, Standard };
+    /**
+     * @brief 组件语义外观的选择；并非每个组件支持全部变体。
+     */
+    enum Variant { Default /**< @brief 强调主操作。 */, Secondary /**< @brief 次要操作。 */, Outline /**< @brief 描边外观。 */, Ghost /**< @brief 轻量透明外观。 */, Destructive /**< @brief 危险操作。 */, Link /**< @brief 链接式外观。 */, Standard /**< @brief 中性实心外观。 */ };
+    /**
+     * @brief 组件语义变体；默认 -1，由组件选择。
+     */
     int variant = -1;             // -1 = 由组件决定默认变体
 
     // --- 文本 ---
+    /**
+     * @brief 文本水平对齐，默认 Left；组件可在未显式指定时使用自身默认。
+     */
     Align  align  = Align::Left;
+    /**
+     * @brief 文本垂直对齐，默认 Middle；组件可在未显式指定时使用自身默认。
+     */
     VAlign valign = VAlign::Middle;
+    /**
+     * @brief 是否显式指定水平对齐；链式对齐方法自动设置。
+     */
     bool   align_set  = false;    // 区分"用户显式指定"与"组件的默认值"
+    /**
+     * @brief 是否显式指定垂直对齐；链式对齐方法自动设置。
+     */
     bool   valign_set = false;
+    /**
+     * @brief 次要前景色请求，默认 false；显式 fg 通常优先。
+     */
     bool   muted  = false;        // 用 muted_foreground 作为前景色
+    /**
+     * @brief 输入值为空时的 UTF-8 提示文本；默认空串。
+     */
     std::string placeholder;      // input 用
     // 多行：`\n` 永远生效；wrap = true 时再按 box 宽度自动折行。
     // 折行规则：CJK 逐字断，西文优先退到最近的空格 —— 没有空格才硬断。
+    /**
+     * @brief 按宽度软换行，默认 false；显式换行符始终分行。
+     */
     bool  wrap = false;
+    /**
+     * @brief 附加行间距，默认 0；不改变字体自身行高。
+     */
     float line_gap = 0.0f;        // 行距附加量（0 = 直接用字体的 line_height）
 
     // spinner 可显式持续播放；skeleton 开启后仍仅在悬停时播放。
+    /**
+     * @brief 动画请求，默认 false；spinner 可持续，skeleton 仅悬停播放。
+     */
     bool  animated = false;
 
     // 行底线：列表里相邻的 item 之间画一条 1px 分隔线（macOS 的 source list /
     // 表格行都有，但菜单和单独一张卡片没有）。默认关，由调用方点名要。
+    /**
+     * @brief 列表行底部分隔线开关，默认 false。
+     */
     bool  row_sep = false;
 
     // 背景材质的模糊半径（逻辑像素，-1 = 组件默认）；不模拟折射或色散。
+    /**
+     * @brief 背景模糊半径，默认 -1 使用组件默认；只对读取此字段的材质组件生效。
+     */
     float blur_radius = -1.0f;
 
     // --- 交互 ---
+    /**
+     * @brief 按压时的绘制缩放，默认 1 不缩放；按钮在 0..1 内的值生效。
+     */
     float press_scale = 1.0f;     // 按压缩放，1.0 = 不缩放
+    /**
+     * @brief 稳定控件身份，默认 0 使用组件自动身份；非零值须在当前 Ui/状态作用域内唯一。
+     */
     uint64_t identity = 0;        // 非零稳定身份，在本 Ui / state_scope 内唯一，与坐标无关
 
     // -------- 链式修饰 --------
+    /**
+     * @brief 设置前景色。
+     * @param c 文字或图标色；none() 使用组件默认。
+     * @return 当前 Style 自身，可继续链式调用。
+     */
     Style& color(const Color& c) { fg = c; return *this; }
+    /**
+     * @brief 设置背景色。
+     * @param c 填充色；none() 使用组件默认。
+     * @return 当前 Style 自身，可继续链式调用。
+     */
     Style& background(const Color& c) { bg = c; return *this; }
+    /**
+     * @brief 设置描边宽度和颜色。
+     * @param w 逻辑线宽；正数请求描边。
+     * @param c 描边颜色。
+     * @return 当前 Style 自身，可继续链式调用。
+     * @note 是否绘制边框由组件支持情况决定。
+     */
     Style& stroke(float w, const Color& c) { border_width = w; border_color = c; return *this; }
+    /**
+     * @brief 设置圆角半径。
+     * @param r 逻辑半径；负数使用组件默认。
+     * @return 当前 Style 自身，可继续链式调用。
+     */
     Style& corner(float r) { radius = r; return *this; }
+    /**
+     * @brief 分别设置水平、垂直内边距。
+     * @param x 左右内边距。
+     * @param y 上下内边距。
+     * @return 当前 Style 自身，可继续链式调用。
+     * @note 仅读取内边距的组件生效。
+     */
     Style& padded(float x, float y) { pad_x = x; pad_y = y; return *this; }
+    /**
+     * @brief 设置统一内边距。
+     * @param v 同时赋给 pad_x、pad_y 的逻辑距离。
+     * @return 当前 Style 自身，可继续链式调用。
+     */
     Style& padding(float v) { pad_x = v; pad_y = v; return *this; }
+    /**
+     * @brief 设置文本字号。
+     * @param size 正数为逻辑字号；非正数由组件选择默认值。
+     * @return 当前 Style 自身，可继续链式调用。
+     */
     Style& font(float size) { font_size = size; return *this; }
     // 列表行之间画分隔线（见 row_sep 的注释）
+    /**
+     * @brief 启用支持此选项的列表行底部分隔线。
+     * @return 当前 Style 自身，可继续链式调用。
+     */
     Style& row_lines() { row_sep = true; return *this; }
+    /**
+     * @brief 设置字重。
+     * @param w 通常为 100..900；负数使用组件默认。
+     * @return 当前 Style 自身，可继续链式调用。
+     * @note 底层字体引擎可能按字体能力映射字重。
+     */
     Style& weight(int w) { font_weight = w; return *this; }
+    /**
+     * @brief 请求 700 字重。
+     * @return 当前 Style 自身，可继续链式调用。
+     */
     Style& bold() { font_weight = 700; return *this; }
+    /**
+     * @brief 请求 600 字重。
+     * @return 当前 Style 自身，可继续链式调用。
+     */
     Style& semi_bold() { font_weight = 600; return *this; }
+    /**
+     * @brief 请求 500 字重。
+     * @return 当前 Style 自身，可继续链式调用。
+     */
     Style& medium() { font_weight = 500; return *this; }
+    /**
+     * @brief 请求 400 字重。
+     * @return 当前 Style 自身，可继续链式调用。
+     */
     Style& normal_weight() { font_weight = 400; return *this; }
+    /**
+     * @brief 请求斜体文本。
+     * @return 当前 Style 自身，可继续链式调用。
+     * @note 只对支持斜体的文本路径生效。
+     */
     Style& italicized() { italic = true; return *this; }
+    /**
+     * @brief 显式设置文本左对齐。
+     * @return 当前 Style 自身，可继续链式调用。
+     * @note 同时标记对齐已由调用方指定，覆盖组件对齐默认。
+     */
     Style& left()   { align = Align::Left;   align_set = true; return *this; }
+    /**
+     * @brief 显式设置文本水平居中对齐。
+     * @return 当前 Style 自身，可继续链式调用。
+     * @note 同时标记对齐已由调用方指定，覆盖组件对齐默认。
+     */
     Style& center() { align = Align::Center; align_set = true; return *this; }
+    /**
+     * @brief 显式设置文本右对齐。
+     * @return 当前 Style 自身，可继续链式调用。
+     * @note 同时标记对齐已由调用方指定，覆盖组件对齐默认。
+     */
     Style& right()  { align = Align::Right;  align_set = true; return *this; }
+    /**
+     * @brief 显式设置文本顶对齐。
+     * @return 当前 Style 自身，可继续链式调用。
+     * @note 同时标记对齐已由调用方指定，覆盖组件对齐默认。
+     */
     Style& top()    { valign = VAlign::Top;    valign_set = true; return *this; }
+    /**
+     * @brief 显式设置文本垂直居中对齐。
+     * @return 当前 Style 自身，可继续链式调用。
+     * @note 同时标记对齐已由调用方指定，覆盖组件对齐默认。
+     */
     Style& middle() { valign = VAlign::Middle; valign_set = true; return *this; }
+    /**
+     * @brief 显式设置文本底对齐。
+     * @return 当前 Style 自身，可继续链式调用。
+     * @note 同时标记对齐已由调用方指定，覆盖组件对齐默认。
+     */
     Style& bottom() { valign = VAlign::Bottom; valign_set = true; return *this; }
+    /**
+     * @brief 请求次要文本色。
+     * @return 当前 Style 自身，可继续链式调用。
+     * @note 显式设置前景色时通常以前景色为准。
+     */
     Style& muted_text() { muted = true; return *this; }
+    /**
+     * @brief 设置空输入值的提示文本。
+     * @param h UTF-8 占位文本；不会写入输入模型。
+     * @return 当前 Style 自身，可继续链式调用。
+     */
     Style& hint(const std::string& h) { placeholder = h; return *this; }
+    /**
+     * @brief 禁用组件交互。
+     * @return 当前 Style 自身，可继续链式调用。
+     * @note 不改变应用保存的值；不同组件可有不同禁用外观。
+     */
     Style& off() { disabled = true; return *this; }
+    /**
+     * @brief 切换单行输入的掩码显示。
+     * @param on 默认 true；false 恢复原文显示。
+     * @return 当前 Style 自身，可继续链式调用。
+     * @note 只隐藏画面，模型字符串仍为原文，不提供加密或安全内存。
+     */
     Style& secret(bool on = true) { password = on; return *this; }
+    /**
+     * @brief 设置按钮按下时的绘制缩放。
+     * @param s 0..1 内为缩小，默认 1 不缩放。
+     * @return 当前 Style 自身，可继续链式调用。
+     * @note 不改变布局和命中区域；仅支持此属性的组件使用。
+     */
     Style& scale_on_press(float s) { press_scale = s; return *this; }
+    /**
+     * @brief 指定跨帧稳定的控件身份。
+     * @param value 非零 ID 在当前 Ui/状态作用域内唯一；0 恢复自动身份。
+     * @return 当前 Style 自身，可继续链式调用。
+     * @note 同一模型持续使用相同 ID；不要将该 ID 当作原生窗口句柄。
+     */
     Style& id(uint64_t value) { identity = value; return *this; }
+    /**
+     * @brief 设置按文本区域宽度自动换行。
+     * @param v 默认 true；false 仅按显式换行符分行。
+     * @return 当前 Style 自身，可继续链式调用。
+     * @note 不自动增高控件，须用 text_height() 测量并提供足够空间。
+     */
     Style& wrap_text(bool v = true) { wrap = v; return *this; }
+    /**
+     * @brief 设置多行文本的附加行间距。
+     * @param g 行间距增量，默认 0；调用方应避免使行步进非正。
+     * @return 当前 Style 自身，可继续链式调用。
+     * @note 不会自动开启 wrap_text()。
+     */
     Style& line_spacing(float g) { line_gap = g; return *this; }
+    /**
+     * @brief 请求控件动画。
+     * @param v 默认 true；false 取消此样式的动画请求。
+     * @return 当前 Style 自身，可继续链式调用。
+     * @note spinner 开启持续播放；skeleton 开启后仍仅在悬停时播放。
+     */
     Style& animate(bool v = true) { animated = v; return *this; }
     // 玻璃面板的模糊半径（见 blur_radius）
+    /**
+     * @brief 设置材质的背景模糊半径。
+     * @param b 逻辑模糊半径；负数使用组件默认。
+     * @return 当前 Style 自身，可继续链式调用。
+     * @note 只处理已经绘制的背景，不模拟折射。
+     */
     Style& blur(float b) { blur_radius = b; return *this; }
 
     // 语义变体
+    /**
+     * @brief 选择主操作语义外观。
+     * @return 当前 Style 自身，可继续链式调用。
+     * @note 只设置 variant，不绘制，也不改变交互或应用数据。
+     */
     Style& primary()     { variant = Default;     return *this; }
-    /** @brief 中性实心按钮；Secondary 使用半透明填充。 */
+    /**
+     * @brief 选择中性实心语义外观。
+     * @return 当前 Style 自身，可继续链式调用。
+     * @note 只设置 variant，不绘制，也不改变交互或应用数据。
+     */
     Style& standard()    { variant = Standard;    return *this; }
+    /**
+     * @brief 选择次要语义外观。
+     * @return 当前 Style 自身，可继续链式调用。
+     * @note 只设置 variant，不绘制，也不改变交互或应用数据。
+     */
     Style& secondary()   { variant = Secondary;   return *this; }
+    /**
+     * @brief 选择描边语义外观。
+     * @return 当前 Style 自身，可继续链式调用。
+     * @note 只设置 variant，不绘制，也不改变交互或应用数据。
+     */
     Style& outline()     { variant = Outline;     return *this; }
+    /**
+     * @brief 选择轻量语义外观。
+     * @return 当前 Style 自身，可继续链式调用。
+     * @note 只设置 variant，不绘制，也不改变交互或应用数据。
+     */
     Style& ghost()       { variant = Ghost;       return *this; }
+    /**
+     * @brief 选择危险操作语义外观。
+     * @return 当前 Style 自身，可继续链式调用。
+     * @note 只设置 variant，不绘制，也不改变交互或应用数据。
+     */
     Style& destructive() { variant = Destructive; return *this; }
+    /**
+     * @brief 选择链接语义外观。
+     * @return 当前 Style 自身，可继续链式调用。
+     * @note 只设置 variant，不绘制，也不改变交互或应用数据。
+     */
     Style& link()        { variant = Link;        return *this; }
 };
 
-/** @brief 普通页签的可选关闭、状态标记及宽度限制；指针仅在 tabs 调用期间借用。 */
+/**
+ * @brief 普通页签的关闭请求、状态标记和宽度选项；指针仅在 tabs() 调用期间借用。
+ */
 struct TabOptions {
-    /** @brief 输出本帧请求关闭的索引，未请求时写入 -1；由调用方移除对应数据。 */
+    /**
+     * @brief 可选关闭请求输出，默认 nullptr；每次 tabs() 调用先写入 -1，关闭时写入零基索引。
+     * @note 调用方负责移除模型项并调整选中索引；指针须在调用期间有效。
+     */
     int* close_index = nullptr;
-    /** @brief 每项的状态色；缺少对应项或颜色为 none 时不画标记。 */
+    /**
+     * @brief 可选状态颜色数组，默认 nullptr；不足的项或 none() 不绘制状态标记。
+     * @note 数组仅在 tabs() 调用期间借用，不转移所有权。
+     */
     const std::vector<Color>* indicators = nullptr;
-    /** @brief 单项最大宽度，0 表示按文字自然宽度排列。 */
+    /**
+     * @brief 单项最大逻辑宽度，默认 0 表示按标签自然宽度；不是总页签栏宽度。
+     */
     float max_width = 0.0f;
 };
 
 // =============================================================================
 //  四、输入状态 —— 每帧刷新，立即模式读取它
 // =============================================================================
+/**
+ * @brief 由窗口每帧更新的输入快照；事件增量不应跨帧保存，键码使用 Key 常量。
+ */
 struct Input {
+    /**
+     * @brief 当前指针逻辑坐标；已除以 DPI 缩放。
+     */
     Vec2 mouse;                 // 逻辑坐标（已除以 DPI 缩放）
+    /**
+     * @brief 上一帧指针逻辑坐标。
+     */
     Vec2 mouse_prev;
+    /**
+     * @brief 本帧相对上一帧的指针逻辑位移。
+     */
     Vec2 mouse_delta;
+    /**
+     * @brief 本帧滚轮增量，向上为正，默认 0。
+     */
     float wheel = 0.0f;         // 本帧滚轮增量，向上为正
 
-    bool down[3]     = {false, false, false};   // 左中右是否按住
+    /**
+     * @brief 鼠标按住状态；下标 0/1/2 对应左/右/中键。
+     */
+    bool down[3]     = {false, false, false};   // 左右中是否按住
+    /**
+     * @brief 本帧鼠标按下事件；下标 0/1/2 对应左/右/中键。
+     */
     bool pressed[3]  = {false, false, false};   // 本帧按下
+    /**
+     * @brief 本帧鼠标释放事件；下标 0/1/2 对应左/右/中键。
+     */
     bool released[3] = {false, false, false};   // 本帧抬起
+    /**
+     * @brief 本帧是否收到双击事件，默认 false。
+     */
     bool double_click = false;
+    /**
+     * @brief 本帧点击计数；具体连续点击计数由平台提供。
+     */
     int  click_count = 0;
 
     // 键盘
+    /**
+     * @brief 键的当前按住状态，使用 [0, KEY_COUNT) 下标。
+     */
     bool key_down[KEY_COUNT] = {};
+    /**
+     * @brief 键的本帧首次按下事件；系统自动重复另记 key_repeat。
+     */
     bool key_pressed[KEY_COUNT] = {};
     // key_repeat：按住不放时系统自动重复触发的"再按一次"。
     //
@@ -543,26 +1422,80 @@ struct Input {
     //
     // 记**次数**而不是 bool：一帧里可能挤进好几次自动重复（帧掉到 20fps、系统重复
     // 率又高的时候），bool 会把这几次压成一次 —— 终端里就是"长按方向键偶尔少走一格"。
+    /**
+     * @brief 本帧系统重复按键次数；不含首次按下，单个元素最多计 255。
+     */
     unsigned char key_repeat[KEY_COUNT] = {};
     // 每个键**按下那一刻**的修饰键状态。为什么需要单独存：同一批消息里
     // Ctrl 的 WM_KEYUP 可能排在 WM_KEYDOWN('Z') 之后、但在这帧之前被处理掉，
     // 于是帧里读 ctrl() 已经是 false —— Ctrl+Z 就收不到了（实测快速按键必现）。
+    /**
+     * @brief 键首次按下时捕获的 Ctrl 状态；用 ctrl_of() 组合判断。
+     */
     bool key_ctrl[KEY_COUNT]  = {};
+    /**
+     * @brief 键首次按下时捕获的 Shift 状态；用 shift_of() 查询。
+     */
     bool key_shift[KEY_COUNT] = {};
+    /**
+     * @brief 键首次按下时捕获的 Alt 状态；用 alt_of() 组合判断。
+     */
     bool key_alt[KEY_COUNT]   = {};
+    /**
+     * @brief 本帧 UTF-8 文本提交；与键码分开，可能包含 Tab。
+     */
     std::string text_input;     // 本帧输入的 UTF-8 文本（多行编辑可能包含 Tab）
+    /** @brief 当前指针允许悬停反馈。触摸抬起后不保留悬停。 */
+    bool pointer_hover = true;
+    /** @brief 当前触摸手势已转为滚动，坐标仅用于滚动路由。 */
+    bool touch_scrolling = false;
+    // IME 范围编辑不能压成按键布尔值。提交与删除保留到达顺序，长度由输入法指定。
+    struct TextEdit {
+        enum Kind { Commit, DeleteSurrounding } kind = Commit;
+        std::string text;
+        int before = 0;
+        int after = 0;
+        bool code_points = false;
+    };
+    std::vector<TextEdit> text_edits;
+    /**
+     * @brief 查询当前 Shift 修饰键是否按住。
+     * @return 当前 key_down 中对应修饰键的状态。
+     */
     bool shift() const { return key_down[KEY_SHIFT]; }
+    /**
+     * @brief 查询当前 Ctrl 修饰键是否按住。
+     * @return 当前 key_down 中对应修饰键的状态。
+     */
     bool ctrl()  const { return key_down[KEY_CTRL]; }
+    /**
+     * @brief 查询当前 Alt 修饰键是否按住。
+     * @return 当前 key_down 中对应修饰键的状态。
+     */
     bool alt()   const { return key_down[KEY_ALT]; }
+    /**
+     * @brief 查询当前 Command / Windows 修饰键是否按住。
+     * @return 当前 key_down 中对应修饰键的状态。
+     */
     bool super() const { return key_down[KEY_SUPER]; }
 
     // "这一帧这个键生效了吗" = 首次按下 或 按住后的自动重复。
     // 需要连发的场景（终端方向键、长按退格、游戏按键）用它；只该触发一次的
     // 场景（开关、提交）继续用 key_pressed[k]。
+    /**
+     * @brief 判断键是否有首次按下或自动重复。
+     * @param k 键码；越界时返回 false。
+     * @return key_pressed[k] 或 key_repeat[k] 非零时为 true。
+     */
     bool key_hit(int k) const { return k >= 0 && k < KEY_COUNT && (key_pressed[k] || key_repeat[k] > 0); }
 
     // 这一帧这个键总共应该生效几次（首按 1 次 + 本帧收到的自动重复次数）。
     // 终端方向键、退格这种"按几次就该发几次"的地方用它，别用 key_hit 循环。
+    /**
+     * @brief 取得键在本帧应执行的次数。
+     * @param k 键码；越界时返回 0。
+     * @return 首次按下计 1，再加系统自动重复次数。
+     */
     int key_times(int k) const {
         if (k < 0 || k >= KEY_COUNT) return 0;
         return (key_pressed[k] ? 1 : 0) + int(key_repeat[k]);
@@ -572,19 +1505,49 @@ struct Input {
     // 注意它**自带** key_pressed[k] 判定 —— 写成"key_pressed[k] && ctrl_of(k)"
     // 是多余的，而写成 ctrl_of(k) 单独用也不会误触发（曾经退回 live 状态，
     // 结果按住 Ctrl 的任意一帧都会当成按了 V，直接粘一段空剪贴板）。
+    /**
+     * @brief 判断本帧按键按下时是否带 Ctrl。
+     * @param k 键码，调用方须保证 0 <= k < KEY_COUNT。
+     * @return 首次按下且捕获的 Ctrl 为 true 时为 true。
+     * @note 不查询当前 Ctrl 状态，能识别同一消息批次中已释放的修饰键。
+     */
     bool ctrl_of(int k)  const { return key_pressed[k] && key_ctrl[k]; }
+    /**
+     * @brief 判断本帧按键按下时是否带 Alt。
+     * @param k 键码，调用方须保证 0 <= k < KEY_COUNT。
+     * @return 首次按下且捕获的 Alt 为 true 时为 true。
+     */
     bool alt_of(int k)   const { return key_pressed[k] && key_alt[k]; }
+    /**
+     * @brief 查询按键事件对应的 Shift 状态。
+     * @param k 键码，调用方须保证 0 <= k < KEY_COUNT。
+     * @return 首次按下时使用捕获值；无首次事件时使用当前 Shift 状态。
+     */
     bool shift_of(int k) const { return key_pressed[k] ? key_shift[k] : key_down[KEY_SHIFT]; }
+    /**
+     * @brief 判断本帧是否有携带 Ctrl 的首次按下事件。
+     * @return 任意 key_pressed 对应的 key_ctrl 为 true 时为 true。
+     */
     bool any_ctrl_key()  const {
         for (int i = 0; i < KEY_COUNT; ++i) if (key_pressed[i] && key_ctrl[i]) return true;
         return false;
     }
+    /**
+     * @brief 判断本帧是否有携带 Alt 的首次按下事件。
+     * @return 任意 key_pressed 对应的 key_alt 为 true 时为 true。
+     */
     bool any_alt_key()   const {
         for (int i = 0; i < KEY_COUNT; ++i) if (key_pressed[i] && key_alt[i]) return true;
         return false;
     }
 
+    /**
+     * @brief 当前鼠标拖动起点，使用逻辑坐标。
+     */
     Vec2 mouse_drag_start;
+    /**
+     * @brief 窗口输入是否处于鼠标拖动状态，默认 false。
+     */
     bool dragging = false;
 };
 
@@ -601,6 +1564,9 @@ struct Input {
 //  gap 只加在元素之间；next_frac / part 提供比例与等分，子布局可继承 gap。
 //  Stack 可按值复制，不拥有控件状态；不自动换行或计算内容高度。
 // =============================================================================
+/**
+ * @brief 绘制上下文的前置声明；完整接口见 Ui 的类定义。
+ */
 class Ui;
 
 /** @brief 临时选择控件状态的拥有者；析构恢复之前的作用域，不销毁状态。
@@ -608,10 +1574,27 @@ class Ui;
  */
 class StateScope {
 public:
+    /**
+     * @brief 禁止复制，避免重复恢复状态作用域。
+     */
     StateScope(const StateScope&) = delete;
+    /**
+     * @brief 禁止复制赋值，作用域按栈顺序管理。
+     */
     StateScope& operator=(const StateScope&) = delete;
+    /**
+     * @brief 转移恢复状态作用域的责任。
+     * @param other 同一线程中的现有句柄；转移后不再负责恢复。
+     */
     StateScope(StateScope&& other) noexcept;
+    /**
+     * @brief 禁止移动赋值，避免覆盖尚未退出的作用域。
+     */
     StateScope& operator=(StateScope&&) = delete;
+    /**
+     * @brief 恢复创建句柄前的状态作用域。
+     * @note 所属 Ui 须仍存活；不会释放控件内部状态，永久销毁使用 release_state_scope()。
+     */
     ~StateScope();
 private:
     friend class Ui;
@@ -624,62 +1607,220 @@ private:
  * 在所属 Ui 存活期间、同一帧内按嵌套顺序关闭；不要覆盖仍活跃的句柄。
  */
 struct ScrollScope {
+    /**
+     * @brief 所属 Ui 的借用指针，默认 nullptr；不得跨 Ui 使用。
+     */
     Ui*      ui         = nullptr;
+    /**
+     * @brief 滚动区域内部身份，默认 0；不应自行修改。
+     */
     uint64_t id         = 0;
+    /**
+     * @brief 创建句柄时的状态拥有者 ID，默认 0；不应自行修改。
+     */
     uint64_t state_scope_id = 0;   // 偏移属于创建句柄时的拥有者
+    /**
+     * @brief 视口逻辑矩形；修改字段不会重新设置裁剪。
+     */
     Rect     box;
+    /**
+     * @brief 内容总高度的本帧快照；更新使用 content()。
+     */
     float    content_h  = 0.0f;
+    /**
+     * @brief 最大滚动偏移，默认 0；由内容高度减去视口高度决定。
+     */
     float    max_offset = 0.0f;
+    /**
+     * @brief 本帧滚动偏移；内容坐标需减去此值。
+     */
     float    offset     = 0.0f;     // 本帧生效的偏移
+    /**
+     * @brief 句柄是否仍拥有收尾责任；默认 false。
+     */
     bool     active     = false;
 
+    /**
+     * @brief 创建不关联滚动区域的空句柄。
+     */
     ScrollScope() = default;
+    /**
+     * @brief 禁止复制，避免重复恢复裁剪。
+     */
     ScrollScope(const ScrollScope&) = delete;
+    /**
+     * @brief 禁止复制赋值。
+     */
     ScrollScope& operator=(const ScrollScope&) = delete;
+    /**
+     * @brief 转移滚动区域的收尾责任。
+     * @param o 同帧内按嵌套顺序移动的句柄；移动后原句柄失活。
+     */
     ScrollScope(ScrollScope&& o) noexcept
         : ui(o.ui), id(o.id), state_scope_id(o.state_scope_id), box(o.box), content_h(o.content_h),
           max_offset(o.max_offset), offset(o.offset), active(o.active) {
         o.active = false; o.ui = nullptr;
     }
+    /**
+     * @brief 禁止移动赋值，避免覆盖活动视口。
+     */
     ScrollScope& operator=(ScrollScope&&) = delete;
+    /**
+     * @brief 若仍活动则关闭滚动区域。
+     * @note 必须在所属 Ui 存活期间、创建它的帧内按后进先出顺序析构。
+     */
     ~ScrollScope();
 
+    /**
+     * @brief 关闭滚动区域并绘制滚动条，恢复外层裁剪。
+     * @note 可重复调用；嵌套作用域必须先关闭内层。
+     */
     void  close();              // 收尾（幂等；也可等析构）
+    /**
+     * @brief 更新内容高度，并将保存的偏移限制在新范围内。
+     * @param h 内容总高度，逻辑像素；应不小于 0。
+     * @note 用于先布局后取得高度的场景；不会自动重排已绘制内容。
+     */
     void  content(float h);     // 改内容高度（先排后量的场景）
+    /**
+     * @brief 设置滚动偏移。
+     * @param v 从内容顶部起的逻辑距离；钳制到 0..max_offset。
+     * @note 后续绘制使用更新后的 offset；已绘制内容不会重画到新位置。
+     */
     void  to(float v);          // 程序化滚动
+    /**
+     * @brief 取得本帧的垂直滚动偏移。
+     * @return offset 的当前快照。
+     */
     float y() const { return offset; }
 };
 
+/**
+ * @brief 按主方向切分矩形的值布局器；尺寸由调用方提供，元素间才插入 gap。
+ */
 struct Stack {
+    /**
+     * @brief 用于文本测量的借用 Ui 指针，默认 nullptr；Ui 须在使用期间存活。
+     */
     Ui*   ui   = nullptr;
+    /**
+     * @brief 尚未结算待插入 gap 的剩余区域；查询下一元素区域使用 rest()。
+     */
     Rect  area;                  // 剩余可用区
+    /**
+     * @brief 元素主方向间距，默认 0；调用方应使用非负值。
+     */
     float gap  = 0.0f;           // 元素间距
 
+    /**
+     * @brief 创建空的纵向布局器；默认没有 Ui，gap 为 0。
+     */
     Stack() = default;
+    /**
+     * @brief 创建顺序布局器。
+     * @param u 测量文本所用 Ui，可为 nullptr；不取得所有权。
+     * @param box 剩余可用的逻辑矩形。
+     * @param vertical true 沿 y 轴，false 沿 x 轴切分。
+     * @param gap_ 元素之间的间距，应非负。
+     */
     Stack(Ui* u, const Rect& box, bool vertical, float gap_)
         : ui(u), area(box), gap(gap_), vertical_(vertical) {}
 
+    /**
+     * @brief 查询主方向。
+     * @return 纵向为 true，横向为 false。
+     */
     bool  vertical() const { return vertical_; }
     // 剩余区域 —— 已结算"待垫的 gap"，即"下一个元素的起始位置"；只读不消费
+    /**
+     * @brief 查询下一元素可用区域，不消费空间。
+     * @return 已扣除下一元素前待插入 gap 的矩形。
+     */
     Rect  rest()     const;
+    /**
+     * @brief 查询主方向剩余长度。
+     * @return 纵向为 rest().h，横向为 rest().w。
+     */
     float remain()   const { const Rect r = rest(); return vertical_ ? r.h : r.w; }
+    /**
+     * @brief 检查尚存区域是否有正宽高。
+     * @return area.w 和 area.h 均大于 0 时为 true；不计算待插入 gap。
+     */
     bool  valid()    const { return area.w > 0.0f && area.h > 0.0f; }
 
     // ---- 沿主方向切走一块 ----
+    /**
+     * @brief 切出主方向上的固定长度。
+     * @param size 请求的逻辑长度；负数按 0，超过剩余则收窄。
+     * @return 切下的矩形，并推进当前布局。
+     */
     Rect next(float size);                  // 固定尺寸；超出剩余时收窄，不溢出
+    /**
+     * @brief 按当前主方向剩余长度比例切分。
+     * @param fraction 请求比例；0.5 表示剩余空间一半，最终按 next() 的边界处理。
+     * @return 切下的矩形，并推进当前布局。
+     */
     Rect next_frac(float fraction);         // 按剩余空间的比例
+    /**
+     * @brief 按实测文本宽度加额外留白切出空间。
+     * @param s UTF-8 文本。
+     * @param extra 附加逻辑长度，默认 0。
+     * @param font_size 字号，默认 0 使用主题字号。
+     * @param weight 字重，默认 -1 使用测量默认字重 400。
+     * @return 沿主方向切出的矩形。
+     * @note 按宽度测量，适合横向布局；纵向布局也会将该宽度当作请求高度。
+     */
     Rect next_text(const std::string& s, float extra = 0.0f,
                    float font_size = 0.0f, int weight = -1);   // 按文字宽度 + 额外留白
+    /**
+     * @brief 消费全部剩余空间。
+     * @return 已结算待插入 gap 的剩余矩形。
+     */
     Rect fill();                            // 吃掉剩余全部
+    /**
+     * @brief 推进主方向游标，不返回矩形。
+     * @param amount 逻辑距离；负数按 0，同时结算待插入 gap。
+     */
     void skip(float amount);                // 只推进游标，不产出
 
     // ---- 不改游标：把剩余区等分成 count 份，取第 index 份（份间留 gap）----
+    /**
+     * @brief 只读地等分剩余区域。
+     * @param index 零基分段索引。
+     * @param count 分段数量，必须大于 0。
+     * @return 扣除段间 gap 后的指定段；索引无效或空间不足返回空矩形。
+     * @note 不改变布局游标。
+     */
     Rect part(int index, int count) const;
 
     // ---- 在指定区域里开子布局；g < 0 表示继承当前 gap ----
+    /**
+     * @brief 在给定矩形中创建纵向子布局。
+     * @param box 子布局区域，不消费当前布局。
+     * @param g 子元素间距；默认 -1 或任意负数继承当前 gap。
+     * @return 按值返回的子布局器，借用相同 Ui。
+     */
     Stack vbox(const Rect& box, float g = -1.0f) const;
+    /**
+     * @brief 在给定矩形中创建横向子布局。
+     * @param box 子布局区域，不消费当前布局。
+     * @param g 子元素间距；默认 -1 或任意负数继承当前 gap。
+     * @return 按值返回的子布局器，借用相同 Ui。
+     */
     Stack hbox(const Rect& box, float g = -1.0f) const;
+    /**
+     * @brief 切下主方向空间并创建纵向子布局。
+     * @param size 调用 next(size) 消费的长度。
+     * @param g 子元素间距；默认 -1 继承当前 gap。
+     * @return 以切下矩形为区域的子布局。
+     */
     Stack vbox(float size, float g = -1.0f);    // 切一块并立刻开子布局
+    /**
+     * @brief 切下主方向空间并创建横向子布局。
+     * @param size 调用 next(size) 消费的长度。
+     * @param g 子元素间距；默认 -1 继承当前 gap。
+     * @return 以切下矩形为区域的子布局。
+     */
     Stack hbox(float size, float g = -1.0f);
 
 private:
@@ -694,19 +1835,58 @@ private:
 //  tween 按目标推进并在完成后停止续帧；smooth 是不申请帧的指数平滑函数。
 //  push_transform / pop_transform 只影响绘制，不影响布局与命中坐标。
 // =============================================================================
+/**
+ * @brief 将归一化进度映射为缓动值的函数指针。
+ * @note 输入通常为 0..1；自定义缓动可过冲，函数须在调用期间可用。
+ */
 using Easing = float (*)(float);
 
+/**
+ * @brief 可传给 tween()/fade() 的无状态缓动函数。
+ */
 namespace easing {
+/**
+ * @brief 线性进度映射。
+ * @param t 归一化进度，调用方应提供 0..1。
+ * @return 缓动后的进度。
+ */
 inline float linear(float t) { return t; }
+/**
+ * @brief 三次方减速缓动。
+ * @param t 归一化进度，调用方应提供 0..1。
+ * @return 缓动后的进度。
+ */
 inline float out_cubic(float t) { const float u = 1.0f - t; return 1.0f - u * u * u; }
+/**
+ * @brief 五次方减速缓动。
+ * @param t 归一化进度，调用方应提供 0..1。
+ * @return 缓动后的进度。
+ */
 inline float out_quint(float t) { const float u = 1.0f - t; return 1.0f - u * u * u * u * u; }
+/**
+ * @brief 三次方加速后减速缓动。
+ * @param t 归一化进度，调用方应提供 0..1。
+ * @return 缓动后的进度。
+ */
 inline float in_out_cubic(float t) {
     return t < 0.5f ? 4.0f * t * t * t : 1.0f - 4.0f * (1.0f - t) * (1.0f - t) * (1.0f - t);
 }
+/**
+ * @brief 指数减速缓动。
+ * @param t 归一化进度，调用方应提供 0..1。
+ * @return 缓动后的进度。
+ * @note 输入不小于 1 时直接返回 1。
+ */
 inline float out_expo(float t) {
     return t >= 1.0f ? 1.0f : 1.0f - std::pow(2.0f, -10.0f * t);
 }
 // 轻微过冲（1.0 之后回弹一点点），做"弹一下"的强调动效用
+/**
+ * @brief 带轻微过冲的减速回弹。
+ * @param t 归一化进度，调用方应提供 0..1。
+ * @return 缓动后的进度。
+ * @note 中途结果可大于 1，不适合要求严格 0..1 的值。
+ */
 inline float out_back(float t) {
     const float c1 = 1.70158f, c3 = c1 + 1.0f;
     const float u = t - 1.0f;
@@ -716,75 +1896,191 @@ inline float out_back(float t) {
 
 // 仿射变换参数。语义与 CSS transform 一致：
 //   p' = translate + rotate(rotate°) * scale * (p - origin)
+/**
+ * @brief 绘制使用的仿射变换；不改变布局、裁剪逻辑坐标或控件命中区域。
+ */
 struct Transform {
+    /**
+     * @brief 逻辑平移向量，默认 (0,0)。
+     */
     Vec2  translate{0.0f, 0.0f};   // 逻辑单位的平移
+    /**
+     * @brief 绕 origin 的统一缩放，默认 1。
+     */
     float scale = 1.0f;            // 缩放（绕 origin）
+    /**
+     * @brief 旋转角度，单位为度；屏幕坐标下顺时针为正，默认 0。
+     */
     float rotate = 0.0f;           // 旋转角度，**度**，顺时针为正（屏幕坐标）
+    /**
+     * @brief 缩放与旋转中心的逻辑坐标，默认 (0,0)。
+     */
     Vec2  origin{0.0f, 0.0f};      // 缩放/旋转的中心（逻辑坐标）
 };
 
 // menubar() 无选择时 menu 与 item 均为 -1，可通过 valid() 查询。
+/**
+ * @brief 菜单栏一次选择的零基菜单和条目索引；默认均为 -1，表示未选择。
+ */
 struct MenuPick {
+    /**
+     * @brief 顶级菜单的零基索引，默认 -1 表示无选择。
+     */
     int menu = -1;   // 第几个顶级菜单（-1 = 本帧没有选择）
+    /**
+     * @brief 菜单项的零基索引，默认 -1 表示无选择。
+     */
     int item = -1;   // 该菜单里的第几项
+    /**
+     * @brief 判断本次菜单选择是否有效。
+     * @return menu 与 item 均不小于 0 时为 true。
+     */
     bool valid() const { return menu >= 0 && item >= 0; }
 };
 
 // =============================================================================
 //  六、Ui —— 每帧的绘制与组件入口
 // =============================================================================
-/** @brief 绘制、布局与交互入口；在所属 UI 线程使用。 */
+/**
+ * @brief 每帧的绘制、布局和交互入口；应用持有模型，组件调用不会建立持久控件树。
+ * @note 除明确说明外只在所属 UI 线程、有效帧中调用；Window 负责 begin_frame()/end_frame()。
+ * @note 坐标、字号和尺寸使用逻辑像素，字符串使用 UTF-8；文本和控件不会自动扩展传入区域。
+ * @note 组件指针参数借用应用模型；涉及 deferred 的回调和引用须保持到帧末。
+ */
 class Ui {
 public:
+    /**
+     * @brief 创建独立 Ui 状态。
+     * @note 正常应用使用 Window::ui()；独立 Ui 的字体和画布需由宿主后端提供。
+     */
     Ui();
+    /**
+     * @brief 释放内部控件状态和缓存。
+     * @note 所有状态作用域和滚动句柄必须先退出；不会销毁应用持有的数据。
+     */
     ~Ui();
+    /**
+     * @brief 禁止复制 Ui，避免共享内部焦点和状态表。
+     */
     Ui(const Ui&) = delete;
+    /**
+     * @brief 禁止复制赋值。
+     */
     Ui& operator=(const Ui&) = delete;
+    /**
+     * @brief 禁止移动 Ui，已绑定的窗口和作用域引用必须保持稳定。
+     */
     Ui(Ui&&) = delete;
+    /**
+     * @brief 禁止移动赋值。
+     */
     Ui& operator=(Ui&&) = delete;
 
     // ---------------- 帧生命周期（由 Window::run 调用，通常不用手动调）-------
+    /**
+     * @brief 开始一帧，准备输入、布局和绘制状态。
+     * @param width 客户区逻辑宽度。
+     * @param height 客户区逻辑高度。
+     * @param dt 本帧时间增量，秒；不在 (0,1) 时使用 1/60。
+     * @param dpi_scale 逻辑坐标到物理像素的正缩放系数。
+     * @note 通常由 Window 调用；不可嵌套开始帧，必须以 end_frame() 配对。
+     */
     void begin_frame(float width, float height, float dt, float dpi_scale);
+    /**
+     * @brief 执行帧末回调并完成状态收尾。
+     * @note 通常由 Window 调用；应先关闭本帧滚动和状态作用域，不得嵌套渲染。
+     */
     void end_frame();
 
-    /** @brief 为页面、会话或动态控件指定稳定的状态拥有者；隐藏时保留状态。
-     * id 在本 Ui 内唯一，0 表示原有未分组状态；嵌套作用域使用各自独立的 id。
-     * 返回的句柄只恢复当前作用域，永久销毁拥有者时调用 release_state_scope(id)。
+    /**
+     * @brief 为一组控件选择稳定的状态拥有者。
+     * @param id 当前 Ui 内唯一 ID；0 表示未分组状态，嵌套作用域各用独立 ID。
+     * @return 析构时恢复先前拥有者的 RAII 句柄。
+     * @note 隐藏或切页保留状态；永久销毁时另调用 release_state_scope()。
      */
     [[nodiscard]] StateScope state_scope(uint64_t id);
-    /** @brief 明确销毁指定拥有者的内部状态；不修改应用持有的业务数据。
-     * 仅 UI 线程调用。帧内延迟到所有 deferred 结束后释放，帧外立即释放。
-     * 隐藏、切页、离屏不应调用；0 和测量期间的调用忽略，其他作用域不受影响。
-     * 销毁后不要继续使用该拥有者；若复用 id，须等本帧 end_frame() 完成。
+    /**
+     * @brief 释放指定拥有者的内部控件状态。
+     * @param id 待永久销毁的状态 ID；0 与测量期间的请求忽略。
+     * @note 仅 UI 线程；帧内延迟到 deferred 完成后释放，帧外立即释放。
+     * @note 不修改应用模型；当帧结束前不要复用 ID，也不要在释放后继续使用该拥有者。
      */
     void release_state_scope(uint64_t id);
 
     // ---------------- 环境查询 ----------------
-    /** @brief 当前调用层可见的输入；被浮层或裁剪挡住时屏蔽鼠标按键、滚轮和拖拽。
-     * 鼠标坐标和键盘保留；自绘 hover 使用 pointer_available() 或 hovered()。
-     * 引用只在当前交互作用域内使用，不要带入 deferred 回调。
+    /**
+     * @brief 读取当前调用层可见的输入快照。
+     * @return 只供当前交互作用域借用的引用。
+     * @note 浮层、裁剪或测量可能屏蔽指针事件；鼠标坐标和键盘保留。自绘悬停使用 hovered()，滚动路由使用 pointer_available()，不要将此引用带入 deferred。
      */
     const Input& input() const;
-    /** @brief 原始帧输入，仅供全局快捷键、弹层外部点击检测等输入管理代码使用。 */
+    /**
+     * @brief 读取未经当前层过滤的帧输入。
+     * @return 当前帧原始输入的借用引用。
+     * @note 用于全局快捷键或弹层外部点击检测；使用者自行处理焦点和浮层归属。
+     */
     const Input& raw_input() const;
-    /** @brief 当前调用层的指针是否未被浮层、裁剪或测量模式屏蔽。 */
+    /**
+     * @brief 判断当前层能否使用指针输入。
+     * @return 有指针悬停或触摸滚动，且未被裁剪、浮层或测量屏蔽时为 true；滚动可用不代表控件悬停。
+     */
     bool pointer_available() const;
+    /**
+     * @brief 读取当前主题。
+     * @return 由 Ui 拥有的借用引用，不应跨 Ui 生命周期保存。
+     */
     const Theme& theme() const;
+    /**
+     * @brief 复制并应用主题。
+     * @param t 完整主题值，推荐由 Theme::light()/dark() 创建。
+     * @note 相同主题不重复刷新；字体家族变化会重配文本渲染和相关缓存。
+     */
     void  set_theme(const Theme& t);
+    /**
+     * @brief 读取逻辑坐标到物理像素的比例。
+     * @return 例如 1.5 表示 150% 缩放。
+     */
     float dpi_scale() const;              // 例如 1.5
+    /**
+     * @brief 读取当前帧客户区宽度。
+     * @return 逻辑像素宽度。
+     */
     float width() const;                  // 逻辑宽
+    /**
+     * @brief 读取当前帧客户区高度。
+     * @return 逻辑像素高度。
+     */
     float height() const;                 // 逻辑高
+    /**
+     * @brief 读取按帧增量累计的 UI 时钟。
+     * @return 自 Ui 开始绘制以来累计的秒数。
+     * @note 不是墙钟；长时间无帧或宿主钳制 dt 时，不能用于真实计时。
+     */
     float time() const;                   // 秒
+    /**
+     * @brief 读取本帧时间增量。
+     * @return 秒数，与 begin_frame() 采用的有效 dt 一致。
+     */
     float frame_dt() const;
 
-    /** @brief 主线程在帧外请求一次更新；帧内、测量期间或未绑定窗口时返回 false。 */
+    /**
+     * @brief 在帧外请求一次后续绘制。
+     * @return 请求已交给窗口时为 true；帧内、测量或无窗口时为 false。
+     * @note 仅所属 UI 线程；跨线程通知使用 Window::wake()。
+     */
     bool request_next_frame();
 
-    /** @brief 自定义动画在当前帧申请一个后续帧；帧外或测量期间返回 false。
-     * 每帧仅在动画仍需推进时调用；停止调用即停止续帧，不改变全局动画开关。
+    /**
+     * @brief 在当前帧申请动画的下一帧。
+     * @return 有效帧中已申请更新时为 true；帧外、测量或无窗口时为 false。
+     * @note 每帧仅在动画仍需推进时调用；不改变全局 set_animating() 开关。
      */
     bool request_animation_frame();
-    /** @brief 当前帧登记一次延迟重绘；下一帧若仍需要，应重新登记。仅 UI 线程调用。 */
+    /**
+     * @brief 在当前帧登记一次延迟重绘。
+     * @param seconds 从现在起的秒数，钳制到 0..86400；非有限值忽略。
+     * @note 仅 UI 线程且帧内有效；多个请求保留最早期限，后续帧仍需要时须重新登记。
+     */
     void request_frame_in(float seconds);
 
     // ---- 布局测量 ----
@@ -796,52 +2092,219 @@ public:
     //     const float need = ui.end_measure().h;
     //     // 再用 max(声明高度, need) 画真正的卡片
     // 代价是这段绘制代码每帧跑两遍（测量那遍不碰像素），换来高度不再靠手填。
+    /**
+     * @brief 开始只记录几何边界的测量阶段。
+     * @note 不绘制、不响应输入、不排帧；不支持嵌套测量。与 end_measure() 配对，应用自身代码的副作用仍需调用方避免。
+     */
     void begin_measure();
+    /**
+     * @brief 结束测量并恢复输入和画布。
+     * @return 测量期间记录的逻辑外接矩形；无记录时为空矩形。
+     */
     Rect end_measure();
+    /**
+     * @brief 查询是否处于测量阶段。
+     * @return begin_measure() 与 end_measure() 之间为 true。
+     */
     bool measuring() const;
     // 显式启停连续动画；启用期间必须在动画结束时关闭。
+    /**
+     * @brief 设置持续动画更新开关。
+     * @param on true 请求持续绘制；false 退出持续模式。
+     * @note 动画结束后须显式关闭；测量期间忽略，不是独立定时器。
+     */
     void set_animating(bool on);
+    /**
+     * @brief 查询持续动画开关。
+     * @return set_animating() 保存的状态。
+     */
     bool animating() const;
 
+    /**
+     * @brief 设置当前帧的系统光标提示。
+     * @param c 请求的光标形状。
+     * @note 测量期间忽略；最终形状由平台后端映射。
+     */
     void set_cursor(Cursor c);
+    /**
+     * @brief 读取当前帧请求的光标形状。
+     * @return 最近一次 set_cursor() 设置的值。
+     */
     Cursor cursor() const;
 
     // 焦点与剪贴板（输入框用；剪贴板由平台后端提供）
+    /**
+     * @brief 读取当前焦点的内部身份令牌。
+     * @return 无焦点时为 nullptr；非空值不可解引用。
+     * @note 令牌不是应用模型指针，不能凭对象地址猜测其值。
+     */
     void* focused_id() const;
+    /**
+     * @brief 设置或清除控件焦点令牌。
+     * @param id 已有控件身份令牌；nullptr 清除焦点。
+     * @note 仅 UI 线程；令牌归属当前状态作用域。通常由组件自动管理焦点，不要传任意地址。
+     */
     void  set_focus(void* id);
 
     // ---------------- 图元 ----------------
+    /**
+     * @brief 填充整个后备画布。
+     * @param c 清屏颜色。
+     * @note 在本帧其它绘制之前调用；不清除应用模型或控件状态。
+     */
     void clear(const Color& c);
+    /**
+     * @brief 填充圆角矩形。
+     * @param r 逻辑矩形。
+     * @param c 填充颜色，包含 alpha。
+     * @param radius 圆角半径，默认 0 为直角。
+     */
     void fill_rect(const Rect& r, const Color& c, float radius = 0.0f);
+    /**
+     * @brief 描绘圆角矩形边框。
+     * @param r 逻辑矩形。
+     * @param c 描边颜色。
+     * @param radius 圆角半径，默认 0。
+     * @param width 逻辑线宽，默认 1。
+     */
     void stroke_rect(const Rect& r, const Color& c, float radius = 0.0f, float width = 1.0f);
     // 显式指定连续圆角强度（smooth < 0 表示用主题里的 0.6）
+    /**
+     * @brief 使用显式连续圆角强度填充矩形。
+     * @param r 逻辑矩形。
+     * @param c 填充颜色。
+     * @param radius 逻辑圆角半径。
+     * @param smooth 连续圆角强度，使用 0..1；负数使用主题设置。
+     */
     void fill_rect_s(const Rect& r, const Color& c, float radius, float smooth);
+    /**
+     * @brief 使用显式连续圆角强度描边。
+     * @param r 逻辑矩形。
+     * @param c 描边颜色。
+     * @param radius 逻辑圆角半径。
+     * @param width 逻辑线宽。
+     * @param smooth 连续圆角强度，使用 0..1；负数使用主题设置。
+     */
     void stroke_rect_s(const Rect& r, const Color& c, float radius, float width, float smooth);
     // 竖直渐变填充（上 → 下）。macOS 的边框、进度、标题栏都是这种两色竖直渐变。
+    /**
+     * @brief 以由上到下的双色渐变填充矩形。
+     * @param r 逻辑矩形。
+     * @param top 顶部颜色。
+     * @param bottom 底部颜色。
+     * @param radius 圆角半径，默认 0。
+     * @param smooth 连续圆角强度，默认 -1 使用主题设置。
+     */
     void fill_rect_grad(const Rect& r, const Color& top, const Color& bottom,
                         float radius = 0.0f, float smooth = -1.0f);
     // 只描上边（bezel 的顶部高光）：把描边裁到顶部 height 像素内
+    /**
+     * @brief 只绘制矩形顶部指定高度内的描边。
+     * @param r 逻辑矩形。
+     * @param c 描边颜色。
+     * @param radius 圆角半径。
+     * @param width 逻辑线宽。
+     * @param height 从顶部起保留描边的逻辑高度。
+     * @param smooth 连续圆角强度，默认 -1 使用主题设置。
+     */
     void stroke_rect_top(const Rect& r, const Color& c, float radius, float width, float height,
                          float smooth = -1.0f);
     // 内阴影：从内边缘向里衰减的一圈暗带。macOS 的输入框 / 复选框 / 表格靠它"凹"下去。
+    /**
+     * @brief 绘制向内衰减的圆角内阴影。
+     * @param r 面板逻辑矩形。
+     * @param c 阴影颜色。
+     * @param radius 面板圆角半径。
+     * @param blur 逻辑模糊半径。
+     * @param dy 垂直偏移，默认 0。
+     * @param smooth 连续圆角强度，默认 -1 使用主题设置。
+     */
     void inner_shadow(const Rect& r, const Color& c, float radius, float blur, float dy = 0.0f,
                       float smooth = -1.0f);
+    /**
+     * @brief 绘制实心圆。
+     * @param cx 圆心水平坐标。
+     * @param cy 圆心垂直坐标。
+     * @param radius 逻辑半径，应为非负值。
+     * @param c 填充色。
+     */
     void fill_circle(float cx, float cy, float radius, const Color& c);
     // 月牙（图标用）：圆 (cx,cy,r) 减去圆 (cut_cx,cut_cy,cut_r)。
     // **不是**用背景色挖洞 —— 减法是几何上的，底下是什么色都不会穿帮。
+    /**
+     * @brief 绘制两圆差集形成的月牙。
+     * @param cx 主圆圆心 x。
+     * @param cy 主圆圆心 y。
+     * @param radius 主圆半径。
+     * @param cut_cx 扣除圆圆心 x。
+     * @param cut_cy 扣除圆圆心 y。
+     * @param cut_radius 扣除圆半径。
+     * @param c 差集填充色。
+     * @note 几何扣除而非背景色覆盖，底层图像仍可透出。
+     */
     void fill_crescent(float cx, float cy, float radius,
                        float cut_cx, float cut_cy, float cut_radius, const Color& c);
+    /**
+     * @brief 绘制带宽度的直线段。
+     * @param x0 起点 x。
+     * @param y0 起点 y。
+     * @param x1 终点 x。
+     * @param y1 终点 y。
+     * @param c 线颜色。
+     * @param width 逻辑线宽，默认 1。
+     */
     void draw_line(float x0, float y0, float x1, float y1, const Color& c, float width = 1.0f);
-    /** @brief 将已解码图像拉伸到 box，遵守当前裁剪与变换。 */
+    /**
+     * @brief 将已解码图像拉伸到目标矩形。
+     * @param image 调用期间借用的有效图像；不在此处加载文件。
+     * @param box 目标逻辑矩形；不自动保持宽高比。
+     * @note 遵守当前裁剪和绘制变换；图像应加载一次并跨帧复用。
+     * @note 采样按行/列增量推进，不做逐像素逆变换；目标像素与源像素 1:1
+     *       整数对齐时（图片已按目标尺寸预缩放）双线性权重退化为 (1,0,0,0)，
+     *       跳过滤波直接拷贝，结果与双线性一致。
+     */
     void draw_image(const Image& image, const Rect& box);
     // 画文本；Style 支持字号、字重、斜体、对齐、折行与行距。
+    /**
+     * @brief 按文本样式绘制 UTF-8 文字。
+     * @param text 文本内容；显式换行符生效。
+     * @param box 文字的布局区域；不会自动扩高。
+     * @param c 文字颜色；不由 st.fg 替代。
+     * @param st 默认 Style()；读取字号、字重、斜体、对齐、折行和行距。
+     * @note 默认左对齐、垂直居中，不自动软换行；长文本须测量并分配空间，必要时显式 push_clip()。
+     */
     void draw_text(const std::string& text, const Rect& box, const Color& c, const Style& st = Style());
-    /** @brief 在指定区域居中绘制系统图标；尊重当前裁剪、缩放和颜色。 */
+    /**
+     * @brief 在矩形内居中绘制平台系统符号。
+     * @param icon 语义图标；SystemIcon::Count 不是有效图标。
+     * @param box 绘制区域，使用较短边确定图标尺寸。
+     * @param color 图标颜色。
+     * @return 正常绘制成功时为 true，资源或参数无效时为 false；测量模式只登记区域并返回 true。
+     * @note 图标栅格尺寸上限为 512 物理像素；超出上限返回 false，可由调用方绘制回退符号。
+     */
     bool system_icon(SystemIcon icon, const Rect& box, const Color& color);
-    /** @brief 注册可唤醒重绘的悬停区；被裁剪或浮层遮住时返回 false。 */
+    /**
+     * @brief 登记悬停区域并查询指针是否可作用于此区域。
+     * @param box 需要悬停响应的逻辑区域。
+     * @return 指针在区域内且未被裁剪、浮层或测量阻挡时为 true。
+     * @note 区域参与悬停更新，不建立持久控件。
+     */
     bool hovered(const Rect& box);
     // 度量
+    /**
+     * @brief 测量比例字体文本宽度。
+     * @param text UTF-8 文本。
+     * @param font_size 逻辑字号；非正数使用主题字号。
+     * @param weight 字重，默认 -1 按 400 测量。
+     * @return 逻辑宽度；空串或无字体引擎时返回 0。
+     * @note 不做按区域宽度的自动折行；多行高度使用 text_height()。
+     */
     float text_width(const std::string& text, float font_size, int weight = -1) const;
+    /**
+     * @brief 取得字体的实际行高。
+     * @param font_size 逻辑字号；非正数使用主题字号。
+     * @return 逻辑行高，不包含 Style::line_gap。
+     */
     float line_height(float font_size) const;
 
     // ---------------- 等宽文本（终端 / 日志 / 表格） ----------------
@@ -857,29 +2320,97 @@ public:
     //
     // draw_mono_text 的 (x, y_top) 是文字**左上角**（和 draw_text 的 box 定位同义），
     // 并且自动裁到当前 push_clip 的区域内 —— 滚动区只要裁一次，不用自己切行。
+    /**
+     * @brief 测量等宽字体字符串宽度。
+     * @param text UTF-8 文本。
+     * @param font_size 逻辑字号；非正数使用主题字号。
+     * @param weight 字重，默认 400。
+     * @return 逻辑宽度；不自动折行。
+     */
     float mono_width(const std::string& text, float font_size, int weight = 400) const;
+    /**
+     * @brief 测量等宽字体的单个半角字符步进。
+     * @param font_size 逻辑字号；非正数使用主题字号。
+     * @param weight 字重，默认 400。
+     * @return 以 M 实测的逻辑宽度；无字体引擎时回退到字号的 0.6 倍。
+     */
     float mono_advance(float font_size, int weight = 400) const;   // 单个半角字符步进
+    /**
+     * @brief 取得等宽字体从顶边到基线的距离。
+     * @param font_size 逻辑字号；非正数使用主题字号。
+     * @param weight 字重，默认 400。
+     * @return 逻辑 ascent；无字体引擎时使用字号的 1.1 倍。
+     */
     float mono_ascent(float font_size, int weight = 400) const;    // 顶到基线的距离
+    /**
+     * @brief 以等宽字体在左上角位置绘制文本。
+     * @param text UTF-8 文本，不自动折行。
+     * @param x 文字左边的逻辑坐标。
+     * @param y_top 文字顶边的逻辑坐标，不是基线。
+     * @param c 文字颜色。
+     * @param font_size 逻辑字号；非正数使用主题字号。
+     * @param weight 字重，默认 400。
+     * @note 参与测量并遵守当前裁剪；该低层路径不支持对齐与旋转，坐标由调用方安排。
+     */
     void  draw_mono_text(const std::string& text, float x, float y_top, const Color& c,
                          float font_size, int weight = 400);
     // 按 st.wrap / '\n' 的真实折行结果算出这段文字要占多高（逻辑单位）。
     // 和 text_width 对称：aino 不做"高度自适应"，但高度是**可以量**的 ——
     // 折行规则和执行绘制时用的是同一套（layout_wrapped_lines），不是估算。
     // 所以给组件留高度时可以 width = text_width(...)、height = text_height(...)。
+    /**
+     * @brief 测量给定宽度下按真实折行结果需要的高度。
+     * @param text UTF-8 文本；显式换行符始终分行。
+     * @param width 可用逻辑宽度；不大于 1 返回 0。
+     * @param st 默认 Style()，按 st.wrap、字号、字重和行距测量。
+     * @return 所需逻辑高度；空串返回 0。
+     * @note 不修改布局、不自动调整控件区域；测量和绘制须采用一致的宽度与样式。
+     */
     float text_height(const std::string& text, float width, const Style& st = Style()) const;
     // alert 在给定宽度下需要多高（含内边距与标题行）。给 alert 留高度就用它。
+    /**
+     * @brief 计算提示卡片所需高度。
+     * @param title 单行标题，可为空。
+     * @param description 正文，可为空；按可用宽度折行。
+     * @param width 提示卡片总逻辑宽度。
+     * @param st 默认 Style()；用于匹配 alert() 的字号与内边距。
+     * @return 包含符号、内边距、标题和正文的逻辑高度。
+     */
     float alert_height(const std::string& title, const std::string& description,
                        float width, const Style& st = Style()) const;
 
     // 渐变 / 阴影（可选，不依赖即可）
+    /**
+     * @brief 在矩形外绘制柔和阴影。
+     * @param r 主体逻辑矩形。
+     * @param radius 主体圆角半径。
+     * @param blur 阴影逻辑模糊半径。
+     * @param c 阴影颜色。
+     * @param dy 垂直偏移，默认 1。
+     * @note 应先画阴影，再画主体和内容；阴影不增加布局占用。
+     */
     void drop_shadow(const Rect& r, float radius, float blur, const Color& c, float dy = 1.0f);
 
     // 对已绘制的后备缓冲做三趟可分离盒式模糊，按圆角区域写回；不模拟折射或色散。
     // 调用时机：必须先画背景、再调它、最后画面板内容（它只处理调用这一刻的像素）。
+    /**
+     * @brief 模糊当前后备缓冲中的指定背景区域。
+     * @param r 逻辑处理矩形。
+     * @param radius 区域圆角半径。
+     * @param blur 逻辑模糊半径。
+     * @note 先绘制背景，再模糊，最后画前景；只处理调用时已有像素，不模拟折射。
+     */
     void backdrop_blur(const Rect& r, float radius, float blur);
     // 玻璃面板 = backdrop_blur + 材质 + 高光边 + 外描边 + 投影，一条调用画完。
     //   ui.glass(rect, 12.0f);                       // 默认 12px 模糊
     //   ui.glass(rect, 12.0f, Style().background(...));  // 指定材质色
+    /**
+     * @brief 绘制带背景模糊的玻璃面板表面。
+     * @param r 面板逻辑矩形。
+     * @param radius 圆角半径，默认 12。
+     * @param st 默认 Style()；可设置背景材质色和 blur() 半径。
+     * @note 在背景之后、面板内容之前调用；不负责子控件布局或拖动。
+     */
     void glass(const Rect& r, float radius = 12.0f, const Style& st = Style());
 
     // ---------------- 动画 ----------------
@@ -887,199 +2418,838 @@ public:
     //   float t = ui.tween(make_id("w", rect), open ? 240.0f : 0.0f, 0.24f);
     //   ui.fill_rect(Rect(x, y, t, 4), ui.theme().tint);
     // 运行期间自动要帧；到达目标后不再要帧（空闲 CPU 依旧 0%）。
+    /**
+     * @brief 按稳定身份将数值平滑过渡到目标。
+     * @param id 当前 Ui/状态作用域内稳定且唯一的动画 ID。
+     * @param target 本次目标值。
+     * @param duration 过渡秒数，默认 0.22；目标改变时最小取 0.0001。
+     * @param e 缓动函数，默认 easing::out_cubic。
+     * @return 本帧显示值。
+     * @note 动画推进时自动申请帧，到达目标停止；首次出现使用目标值，反复改变 ID 会丢失连续性。
+     */
     float tween(uint64_t id, float target, float duration = 0.22f, Easing e = easing::out_cubic);
+    /**
+     * @brief 按稳定身份补间 RGBA 颜色。
+     * @param id 当前 Ui/状态作用域内稳定且唯一的动画 ID。
+     * @param target 目标颜色。
+     * @param duration 过渡秒数，默认 0.22；目标改变时最小取 0.0001。
+     * @param e 缓动函数，默认 easing::out_cubic。
+     * @return 本帧插值颜色。
+     * @note 运行时自动申请下一帧，完成后停止。
+     */
     Color tween_color(uint64_t id, const Color& target, float duration = 0.22f,
                       Easing e = easing::out_cubic);
     // 纯函数：指数平滑，和帧率无关（rate 越大跟得越紧）。没有终点时用它。
+    /**
+     * @brief 按本帧 dt 对当前值做指数平滑。
+     * @param current 调用方保存的当前值。
+     * @param target 目标值。
+     * @param rate 跟随速率，默认 14；正数越大越快，负数按 0。
+     * @return 下一显示值，调用方负责保存。
+     * @note 不保存内部动画状态，也不自动申请帧。
+     */
     float smooth(float current, float target, float rate = 14.0f) const;
     // 显隐淡入淡出：visible 为 true 归 1，false 归 0，返回本帧的值（0..1）
+    /**
+     * @brief 将可见状态转换成淡入淡出数值。
+     * @param id 当前 Ui/状态作用域内稳定且唯一的动画 ID。
+     * @param visible true 目标为 1，false 目标为 0。
+     * @param duration 过渡秒数，默认 0.18；目标改变时最小取 0.0001。
+     * @param e 缓动函数，默认 easing::out_cubic。
+     * @return 本帧的透明度过渡值；自定义过冲缓动可能超出 0..1。
+     */
     float fade(uint64_t id, bool visible, float duration = 0.18f, Easing e = easing::out_cubic);
 
     // ---------------- 变换 ----------------
     // 压入一个仿射变换，作用范围到对应的 pop_transform()。
     // 只影响绘制（几何 + 文字），不影响布局坐标与命中判定。
     // 支持嵌套：内层在外层的局部坐标里再变换一次。
+    /**
+     * @brief 压入绘制变换。
+     * @param t 平移、统一缩放、旋转及中心参数。
+     * @note 只影响绘制，不改变布局或命中；可嵌套，必须在同帧以 pop_transform() 配对。
+     */
     void push_transform(const Transform& t);
+    /**
+     * @brief 弹出最近一次绘制变换，恢复外层变换。
+     * @note 按后进先出顺序与 push_transform() 配对。
+     */
     void pop_transform();
+    /**
+     * @brief 取得当前累计绘制变换的近似分解。
+     * @return 已合成的平移、旋转和缩放值；不是任意仿射矩阵的无损表示。
+     */
     Transform transform() const;            // 当前累计变换（近似值，R/S/T 已合成）
+    /**
+     * @brief 判断当前绘制变换是否非单位变换。
+     * @return 存在有效平移、缩放或旋转时为 true。
+     */
     bool  transformed() const;              // 当前是否有非单位变换
 
     // ---------------- 组件 ----------------
     // 文本类
+    /**
+     * @brief 绘制正文标签。
+     * @param text UTF-8 文本。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 默认主题字号、400 字重、label 前景；支持显式换行、wrap_text() 与文本对齐。
+     * @note 纯展示，不返回点击、不占焦点；不会自动增高区域。
+     */
     void label(const std::string& text, const Rect& box, const Style& st = Style());
+    /**
+     * @brief 绘制主标题。
+     * @param text UTF-8 文本。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 默认字号 22、字重 700；其余文本属性继承 Style。
+     * @note 纯展示，不返回点击、不占焦点；不会自动增高区域。
+     */
     void heading(const std::string& text, const Rect& box, const Style& st = Style());
+    /**
+     * @brief 绘制分组标题。
+     * @param text UTF-8 文本。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 默认字号 15、字重 600；其余文本属性继承 Style。
+     * @note 纯展示，不返回点击、不占焦点；不会自动增高区域。
+     */
     void subheading(const std::string& text, const Rect& box, const Style& st = Style());
+    /**
+     * @brief 绘制次要说明文字。
+     * @param text UTF-8 文本。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 默认主题字号、400 字重、label2 前景；显式 fg 可覆盖。
+     * @note 纯展示，不返回点击、不占焦点；不会自动增高区域。
+     */
     void muted_text(const std::string& text, const Rect& box, const Style& st = Style());
+    /**
+     * @brief 绘制带小块背景的行内代码文字。
+     * @param text UTF-8 文本。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 默认主题字号减 1、400 字重；支持背景、边框和水平对齐。
+     * @note 纯展示，不返回点击、不占焦点；不会自动增高区域。此路径使用 draw_text()，不是等宽代码块，不读取所有文本修饰。
+     */
     void code_text(const std::string& text, const Rect& box, const Style& st = Style());
     // 只读代码块：等宽字体、行号、C++ 语法着色。**不滚动**，超出行数的部分被裁掉，
     // 所以调用方应当用 code_block_height() 算高度，而不是给个固定值。
+    /**
+     * @brief 绘制只读 C++ 代码块。
+     * @param code UTF-8 源码，按显式换行分行。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @note 包含行号、等宽文字和语法着色；不滚动、不软换行，使用 code_block_height() 预留高度。
+     */
     void  code_block(const std::string& code, const Rect& box, const Style& st = Style());
+    /**
+     * @brief 计算只读代码块所需高度。
+     * @param code 与 code_block() 相同的源码。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @return 包含行号区域和内边距的逻辑高度。
+     */
     float code_block_height(const std::string& code, const Style& st = Style()) const;
 
     // 容器类
+    /**
+     * @brief 绘制卡片或面板表面。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @note 只绘制背景和边框，不改变布局、裁剪或后续控件的坐标。
+     */
     void panel(const Rect& box, const Style& st = Style());          // 卡片 / 面板
+    /**
+     * @brief 绘制水平或垂直细分隔线。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @note 方向由区域宽高决定；不是布局间距。
+     */
     void separator(const Rect& box, const Style& st = Style());      // 水平或垂直细线
+    /**
+     * @brief 绘制短文字徽标。
+     * @param text UTF-8 短标签；区域需容纳文字和内边距。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     */
     void badge(const std::string& text, const Rect& box, const Style& st = Style());
+    /**
+     * @brief 绘制条形进度。
+     * @param value 进度，0..1；绘制时限制到此范围。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @note 只展示数值，不自动推进进度或申请持续动画。
+     */
     void progress(float value, const Rect& box, const Style& st = Style());   // value 0..1
-    /** @brief 环形进度，value 范围 0..1，使用现有主题轨道与强调色。 */
+    /**
+     * @brief 绘制环形进度。
+     * @param value 进度，0..1；绘制时限制到此范围。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @note 使用较短边安排圆环；不自动推进数值。
+     */
     void progress_ring(float value, const Rect& box, const Style& st = Style());
+    /**
+     * @brief 绘制内容占位骨架。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @note 默认静止；Style().animate() 后也只在指针悬停时播放。
+     */
     void skeleton(const Rect& box, const Style& st = Style());       // 占位骨架，.animate() 后悬停才播放
 
     // 交互类 —— 返回 true 表示本帧发生了"值变化"或"点击"
+    /**
+     * @brief 绘制动作按钮并处理一次激活。
+     * @param text 按钮 UTF-8 标题。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @return 本帧鼠标点击或获得焦点后的 Enter/Space 激活时为 true。
+     * @note 禁用时不激活；未显式对齐时默认居中。模型无持久选中态。
+     */
     bool button(const std::string& text, const Rect& box, const Style& st = Style());
+    /**
+     * @brief 绘制符号文字按钮。
+     * @param glyph UTF-8 符号字符串；系统语义图标需使用 system_icon() 自行组合。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @return 本帧激活时为 true。
+     * @note 默认居中；disabled 禁止交互。
+     */
     bool icon_button(const std::string& glyph, const Rect& box, const Style& st = Style());
     // 侧边栏条目：左对齐 + 选中底色。button 是居中的，拿它做导航一行行都会飘。
+    /**
+     * @brief 绘制侧栏导航项。
+     * @param label UTF-8 标签。
+     * @param active 应用传入的选中状态；函数不保存导航模型。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @return 本帧激活时为 true，由调用方切换页面。
+     * @note 默认左对齐，选中状态使用导航底色；支持键盘焦点激活。
+     */
     bool nav_item(const std::string& label, bool active, const Rect& box, const Style& st = Style());
+    /**
+     * @brief 绘制单行文本输入框。
+     * @param value 应用持有的 UTF-8 字符串指针；nullptr 时不编辑。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @return 本帧内容变化时为 true；聚焦或 Enter 本身不表示提交。
+     * @note Tab/Shift-Tab 遍历焦点；输入和粘贴过滤单行控制字符。 编辑状态随稳定模型身份保留；需要变化位置时可用 Style::id()。
+     */
     bool input(std::string* value, const Rect& box, const Style& st = Style());
     // 搜索框（NSSearchField）：胶囊输入框 + 框内左侧放大镜 + 有内容时的清除按钮。
     // 就是 input 的胶囊皮加两枚符号，所以光标/选区/IME 全部复用同一套逻辑。
+    /**
+     * @brief 绘制含搜索符号和清除按钮的搜索框。
+     * @param value 应用持有的 UTF-8 字符串指针；nullptr 时不编辑。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @return 本帧内容变化时为 true；聚焦或 Enter 本身不表示提交。
+     * @note 复用 input() 的光标、选区、IME 和撤销行为；清除按钮会将模型置空。 编辑状态随稳定模型身份保留；需要变化位置时可用 Style::id()。
+     */
     bool search_field(std::string* value, const Rect& box, const Style& st = Style());
     // 颜色池（NSColorWell）：48×24 的圆角色块，点击返回 true，由调用方弹选择器。
+    /**
+     * @brief 绘制颜色样本触发器。
+     * @param c 展示颜色；函数不修改颜色。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @return 本帧点击或键盘激活时为 true。
+     * @note 由调用方决定是否打开颜色选择器；不会自行弹层。
+     */
     bool color_well(const Color& c, const Rect& box, const Style& st = Style());
     // 颜色选择器：触发器 + RGB 三滑杆浮层，保留输入颜色的 alpha。
     // 浮层在帧末更新 *value 并调用 on_change；value/open 须存活至本帧结束。
+    /**
+     * @brief 绘制颜色触发器及 RGB 滑杆浮层。
+     * @param value 应用持有的可写颜色，调用期间和帧末须有效。
+     * @param open 应用持有的浮层开关，帧末仍须有效。
+     * @param on_change 可选变化回调，默认空；浮层在帧末写值后调用，参数为新颜色。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @note 保留输入 alpha；回调捕获的引用须存活到 end_frame()，不能用返回时机判断本帧最终值。
+     */
     void color_picker(Color* value, bool* open, const Rect& box,
                       const std::function<void(Color)>& on_change = {}, const Style& st = Style());
     // 图像池：中性填充、细边、系统图片符号与说明；不处理文件拖放。
+    /**
+     * @brief 绘制图片占位区域。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @note 仅展示中性底色、图片符号和说明，不加载文件、不接收拖放。
+     */
     void image_well(const Rect& box, const Style& st = Style());
+    /**
+     * @brief 绘制复选框及标签。
+     * @param value 应用持有的布尔值；nullptr 不交互。
+     * @param label UTF-8 标签，允许空串。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @return 本帧切换值时为 true。
+     * @note 支持点击及焦点键盘激活；disabled 不修改值。
+     */
     bool checkbox(bool* value, const std::string& label, const Rect& box, const Style& st = Style());
+    /**
+     * @brief 绘制布尔开关。
+     * @param value 应用持有的布尔值；nullptr 不交互。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @return 本帧值变化时为 true。
+     * @note 与 toggle_button() 的按钮按下态语义不同。
+     */
     bool toggle(bool* value, const Rect& box, const Style& st = Style());
+    /**
+     * @brief 绘制连续数值滑杆。
+     * @param value 应用持有的可写数值；nullptr 不交互。
+     * @param min_value 范围下限，调用方应保证小于 max_value。
+     * @param max_value 范围上限。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @return 本帧交互改变数值时为 true。
+     * @note 调用方应提供有限数值和有效区间；无自动数值格式解析。
+     */
     bool slider(float* value, float min_value, float max_value, const Rect& box, const Style& st = Style());
+    /**
+     * @brief 绘制普通单选页签。
+     * @param labels 页签 UTF-8 标签列表。
+     * @param index 应用持有的零基选中索引；应对应 labels 中的有效项。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @return 选中索引发生变化时为 true。
+     * @note 只画页签，不绘制或管理页面内容；空列表或空索引指针不交互。
+     */
     bool tabs(const std::vector<std::string>& labels, int* index, const Rect& box, const Style& st = Style());
-    /** @brief 带关闭请求和状态标记的普通页签；溢出时提供翻页按钮。 */
+    /**
+     * @brief 绘制支持关闭请求的普通页签。
+     * @param labels 页签标签列表。
+     * @param index 应用持有的零基选中索引。
+     * @param options 关闭请求、标记颜色及最大项宽度选项。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 显式样式参数；此重载没有默认实参。
+     * @return 选中索引变化时为 true；关闭请求通过 options.close_index 单独输出。
+     * @note 函数不会删除数据。options 内指针只借用到调用结束；横向溢出时提供翻页按钮。
+     */
     bool tabs(const std::vector<std::string>& labels, int* index, const Rect& box,
               const TabOptions& options, const Style& st);
+    /**
+     * @brief 绘制等分的单选分段控件。
+     * @param items UTF-8 候选项；索引对应原始列表。
+     * @param index 应用持有的零基选中索引；nullptr 不交互。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @return 本帧选中索引变化时为 true。
+     * @note 等分区域，不负责页面内容。
+     */
     bool segmented(const std::vector<std::string>& items, int* index, const Rect& box, const Style& st = Style());
+    /**
+     * @brief 绘制下拉单选框。
+     * @param items UTF-8 候选项；索引对应原始列表。
+     * @param index 应用持有的零基选中索引；nullptr 不交互。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @return 本帧选中索引变化时为 true。
+     * @note 组件管理打开状态；选择后关闭，Escape 取消。
+     */
     bool select(const std::vector<std::string>& items, int* index, const Rect& box, const Style& st = Style());
 
     // --- 表单补充 ---
     // 单选组：纵向等分 box.h，每行一个圆点 + 标签
+    /**
+     * @brief 绘制纵向单选圆点组。
+     * @param items UTF-8 候选项；索引对应原始列表。
+     * @param index 应用持有的零基选中索引；nullptr 不交互。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @return 本帧选中索引变化时为 true。
+     * @note 按区域高度纵向等分各行；须给标签和圆点预留空间。
+     */
     bool radio_group(const std::vector<std::string>& items, int* index, const Rect& box, const Style& st = Style());
     // 数值步进器：[−] 数值 [+] 三段式，点击左右按钮 ±step
+    /**
+     * @brief 绘制数值减号、显示值和加号。
+     * @param value 应用持有的可写数值。
+     * @param step 每次增减量，应为正有限值。
+     * @param min_value 允许的下限，应不大于 max_value。
+     * @param max_value 允许的上限。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @return 本帧数值变化时为 true。
+     * @note 步进结果限制在区间内；不提供自由文本编辑。
+     */
     bool stepper(float* value, float step, float min_value, float max_value, const Rect& box, const Style& st = Style());
     // 多行文本框：换行由 '\n' 决定，不做软换行（超宽的行横向裁掉）
+    /**
+     * @brief 绘制可编辑的多行文本区域。
+     * @param value 应用持有的 UTF-8 字符串指针；nullptr 时不编辑。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @return 本帧内容变化时为 true；聚焦或 Enter 本身不表示提交。
+     * @note 仅显式换行，不软换行；超宽行按区域裁剪。Tab/Shift-Tab 遍历焦点，不插入缩进；粘贴可保留 Tab。 编辑状态随稳定模型身份保留；需要变化位置时可用 Style::id()。
+     */
     bool textarea(std::string* value, const Rect& box, const Style& st = Style());
     // 星级评分：点击第 i 颗星 → *value = i+1；再点当前值可清零
+    /**
+     * @brief 绘制可清零的星级评分。
+     * @param value 应用持有的星数；0 表示未评分。
+     * @param max_stars 可显示的最大星数，范围 1..32；超出范围不交互。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @return 本帧评分变化时为 true。
+     * @note 激活第 i 颗星设置为 i+1，再激活当前值可清零。
+     */
     bool rating(int* value, int max_stars, const Rect& box, const Style& st = Style());
 
     // --- 展示补充 ---
+    /**
+     * @brief 绘制文字头像。
+     * @param text UTF-8 名称；使用首个字符作为标记。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @note 区域中绘制圆形背景，不加载图片头像。
+     */
     void avatar(const std::string& text, const Rect& box, const Style& st = Style());   // 圆形头像，取首字
+    /**
+     * @brief 绘制加载指示器。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @note 默认由悬停驱动；Style().animate() 可请求持续播放，停止时不再传入该样式。
+     */
     void spinner(const Rect& box, const Style& st = Style());                           // 旋转指示器
+    /**
+     * @brief 绘制含符号、标题和说明的提示卡片。
+     * @param title 单行 UTF-8 标题，可为空。
+     * @param description UTF-8 说明，可为空；正文按可用宽度折行。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @note 使用 alert_height() 预留实际高度；这是静态提示，不是模态确认框。
+     */
     void alert(const std::string& title, const std::string& description, const Rect& box, const Style& st = Style());
+    /**
+     * @brief 绘制路径层级文字。
+     * @param items 从根到当前层级的 UTF-8 标签。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @note 纯展示，不返回层级点击事件。
+     */
     void breadcrumb(const std::vector<std::string>& items, const Rect& box, const Style& st = Style());
+    /**
+     * @brief 绘制快捷键提示外观。
+     * @param text 显示的按键或组合键文本。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @note 只显示文字，不注册快捷键。
+     */
     void kbd(const std::string& text, const Rect& box, const Style& st = Style());       // 按键提示
+    /**
+     * @brief 绘制可折叠分组的标题触发器。
+     * @param title UTF-8 标题。
+     * @param open 应用持有的展开开关。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @return 本帧展开状态变化时为 true。
+     * @note 内容由调用方根据 *open 绘制，函数不自动为内容预留高度。
+     */
     bool accordion(const std::string& title, bool* open, const Rect& box, const Style& st = Style());
+    /**
+     * @brief 绘制只读文字表格。
+     * @param headers 列标题，决定列数。
+     * @param rows 每行的单元格文字；调用方应提供与表头匹配的列数。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @note 不自动创建滚动区，不返回选择或排序事件；区域须容纳所需行列。
+     */
     void table(const std::vector<std::string>& headers,
                const std::vector<std::vector<std::string>>& rows,
                const Rect& box, const Style& st = Style());
+    /**
+     * @brief 绘制紧凑折线图。
+     * @param values 按绘制顺序排列的有限样本值。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @note 按当前样本范围安排纵向位置，不绘制坐标轴，不计算业务数据。
+     */
     void sparkline(const std::vector<float>& values, const Rect& box, const Style& st = Style());
+    /**
+     * @brief 绘制紧凑柱状图。
+     * @param values 按绘制顺序排列的有限样本值。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @note 样本宽度由区域等分；不自动滚动或绘制坐标轴。
+     */
     void bars(const std::vector<float>& values, const Rect& box, const Style& st = Style());
 
     // --- 分组按钮、复合输入、列表与日期 ---
 
     // Toggle / Toggle Group：按下态按钮（不是开关！开关是 toggle()）
+    /**
+     * @brief 绘制保持按下态的布尔按钮。
+     * @param label UTF-8 按钮标签。
+     * @param value 应用持有的布尔按下状态。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @return 本帧切换状态时为 true。
+     * @note 这是按钮选中态；开关外观使用 toggle()。
+     */
     bool toggle_button(const std::string& label, bool* value, const Rect& box, const Style& st = Style());
     // 单选（*index = -1 表示一个都不选）／多选（*mask 的第 i 位）
+    /**
+     * @brief 绘制可取消的单选按钮组。
+     * @param items UTF-8 标签。
+     * @param index 应用持有的零基选中索引；-1 表示均未选中。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @return 本帧选中状态变化时为 true。
+     * @note 再激活当前项可取消选择，写入 -1。
+     */
     bool toggle_group(const std::vector<std::string>& items, int* index, const Rect& box, const Style& st = Style());
+    /**
+     * @brief 绘制多选按钮组。
+     * @param items UTF-8 标签；最多处理前 32 项。
+     * @param mask 应用持有的位掩码；第 i 位对应第 i 项。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @return 本帧位掩码变化时为 true。
+     * @note 函数不分配超过 32 位的选择状态。
+     */
     bool toggle_group_multi(const std::vector<std::string>& items, std::uint32_t* mask,
                             const Rect& box, const Style& st = Style());
 
     // Button Group：共用轨道的动作按钮，各自独立触发，无持久选中态
+    /**
+     * @brief 绘制共用轨道的一次性动作按钮组。
+     * @param items UTF-8 动作标签。
+     * @param clicked_index 可选输出，激活时写入零基索引；未激活不保证清空旧值。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @return 本帧任一动作被激活时为 true。
+     * @note 没有持久选中态；只有返回 true 时读取 clicked_index。
+     */
     bool button_group(const std::vector<std::string>& items, int* clicked_index,
                       const Rect& box, const Style& st = Style());
 
     // Input Group：左右挂前缀/后缀（单位、币种、@域名）
+    /**
+     * @brief 绘制带只读前后缀的单行输入。
+     * @param value 应用持有的 UTF-8 编辑字符串。
+     * @param prefix 只读前缀，可为空。
+     * @param suffix 只读后缀，可为空。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @return 本帧编辑内容变化时为 true。
+     * @note 前后缀不写入模型；中间编辑区复用 input()，调用方负责预留宽度。
+     */
     bool input_group(std::string* value, const std::string& prefix, const std::string& suffix,
                      const Rect& box, const Style& st = Style());
     // Input OTP：length 个格子，自动聚焦、只收数字、退格回退、方向键移动
+    /**
+     * @brief 绘制分格数字验证码输入。
+     * @param value 应用持有的 ASCII 数字字符串。
+     * @param length 目标格数；1..12，超过 12 按 12，非正数不绘制。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @return 本帧内容变化时为 true。
+     * @note 只接受数字，支持退格与左右移动；不提供 input() 的完整 IME、选区和撤销能力。
+     */
     bool input_otp(std::string* value, int length, const Rect& box, const Style& st = Style());
 
     // Field：标签 + 控件槽 + 描述/错误文案。control 拿到的是控件该占的矩形
+    /**
+     * @brief 绘制表单标签、控件槽及说明或错误。
+     * @param label UTF-8 标签，可为空。
+     * @param hint UTF-8 提示，可为空。
+     * @param error UTF-8 错误，可为空；非空时优先显示它。
+     * @param control 立即调用的绘制回调，接收预留控件矩形；空回调跳过控件。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @note 不持有模型。用 field_height() 预留高度；提示和错误区域按单行安排。
+     */
     void field(const std::string& label, const std::string& hint, const std::string& error,
                const Rect& box, const std::function<void(const Rect&)>& control,
                const Style& st = Style());
     // Field 的高度估算（和 field() 用同一套数值，避免"算的"和"画的"对不上）
+    /**
+     * @brief 计算表单行高度。
+     * @param label 与 field() 相同的标签。
+     * @param hint 与 field() 相同的提示。
+     * @param error 与 field() 相同的错误。
+     * @param control_h 调用方需要的控件逻辑高度。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @return 控件高度加上实际存在的标签和单行信息区域及间隔。
+     * @note 不按宽度做多行测量；长说明需由应用单独布局。
+     */
     float field_height(const std::string& label, const std::string& hint, const std::string& error,
                        float control_h, const Style& st = Style()) const;
 
     // Item：一行条目（标题 + 描述 + 尾部文字），整行可点
+    /**
+     * @brief 绘制整行可激活的标题、说明与尾部文字。
+     * @param title UTF-8 主标题。
+     * @param description UTF-8 次级说明，可为空。
+     * @param trailing UTF-8 右侧文字，可为空。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @return 本帧行被激活时为 true。
+     * @note 不自动增高；为尾部文字和左侧内容保留不重叠的空间。
+     */
     bool item(const std::string& title, const std::string& description, const std::string& trailing,
               const Rect& box, const Style& st = Style());
     // Empty：居中的空状态标题与描述
+    /**
+     * @brief 绘制居中的空状态说明。
+     * @param title UTF-8 主标题。
+     * @param description UTF-8 说明，可为空。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @note 纯展示，不创建刷新或新增按钮。
+     */
     void empty_state(const std::string& title, const std::string& description,
                      const Rect& box, const Style& st = Style());
 
     // Pagination：页码器，自动省略号；返回本帧是否翻页
+    /**
+     * @brief 绘制带前后翻页和省略号的页码器。
+     * @param page 应用持有的零基页号；界面显示为 page+1。
+     * @param total_pages 总页数；小于 1 按 1 展示。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @return 本帧页号变化时为 true。
+     * @note 只管理页号，数据分页由调用方完成。
+     */
     bool pagination(int* page, int total_pages, const Rect& box, const Style& st = Style());
 
     // Calendar：月历（纯整数日期运算，不依赖 <ctime>，三平台同一结果）
+    /**
+     * @brief 绘制整数年月日的月历选择器。
+     * @param year 应用持有的公历年份，提供有效业务年份。
+     * @param month 应用持有的月份，1..12。
+     * @param day 应用持有的日号，1..当月天数。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @return 本帧翻月或日期选择导致值变化时为 true。
+     * @note 不使用时区；年月日指针均须有效，初始范围应由调用方校验。
+     */
     bool calendar(int* year, int* month, int* day, const Rect& box, const Style& st = Style());
 
     // --- 浮层类（自己负责盖在其它组件之上）---
     // 悬停提示：鼠标进入 anchor 时在它上/下方弹一个气泡（帧末绘制）
+    /**
+     * @brief 为悬停目标登记帧末提示气泡。
+     * @param anchor 触发悬停的逻辑区域。
+     * @param text UTF-8 提示内容。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @note 不占布局，自动选择目标上方或下方；调用发生在帧内。
+     */
     void tooltip(const Rect& anchor, const std::string& text, const Style& st = Style());
     // 下拉菜单：box 是触发按钮，点开后弹列表；选中某项时返回 true 并写入 *clicked_index
+    /**
+     * @brief 绘制按钮及下拉动作菜单。
+     * @param label 触发按钮的 UTF-8 标题。
+     * @param items 菜单项标签。
+     * @param clicked_index 选中时输出原始列表的零基索引；仅返回 true 时读取。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @return 本帧选中某项时为 true。
+     * @note box 是触发器区域，弹出列表不占原布局；Escape 关闭。
+     */
     bool menu(const std::string& label, const std::vector<std::string>& items,
               int* clicked_index, const Rect& box, const Style& st = Style());
     // 菜单栏：横向一排顶级菜单，点开一个之后把鼠标划到隔壁会自动切换
     // （桌面菜单栏的标准行为，Web 上一般做不到）。labels 与 items 一一对应。
     // 返回本帧选中的是哪一项，没选到就 MenuPick{}。
+    /**
+     * @brief 绘制桌面式顶级菜单栏。
+     * @param labels 顶级菜单标题。
+     * @param items 各顶级菜单的条目数组；顺序应与 labels 一一对应。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @return 本帧选择的菜单和条目索引；无选择时两者均为 -1。
+     * @note 打开后可在顶级菜单间切换；函数不执行菜单业务。
+     */
     MenuPick menubar(const std::vector<std::string>& labels,
                      const std::vector<std::vector<std::string>>& items,
                      const Rect& box, const Style& st = Style());
     // 模态面板：box 处一块浮起的面（r10 + Primary 投影，**不铺整屏黑幕** ——
     // macOS 的模态只是窗口失去焦点，不会被压暗），返回"本帧是否处于打开态"。
     // 自己的按钮紧接着 dialog() 之后画即可，层级由 gate_claim 保证在面板之上。
+    /**
+     * @brief 绘制模态对话面板。
+     * @param title UTF-8 标题。
+     * @param body UTF-8 正文。
+     * @param open 应用持有的打开状态。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @return 本次是否绘制了面板；本次关闭时仍返回 true，最终打开状态须读取 *open。
+     * @note 不提供确认按钮；操作控件紧接着本调用绘制。关闭后调用方负责业务，背景不铺整屏黑幕。
+     */
     bool dialog(const std::string& title, const std::string& body, bool* open,
                 const Rect& box, const Style& st = Style());
     // 工作表（sheet）：贴在窗口标题栏下方、**上平下圆**的模态面板。窗口其余部分
     // 只失去焦点、不压黑（整屏黑幕是 Web Dialog 的 overlay，mac 的 sheet 没有）。
     // 按钮和 dialog 一样由调用方在它之后续画。
+    /**
+     * @brief 绘制工作表样式的模态面板。
+     * @param title UTF-8 标题。
+     * @param body UTF-8 正文。
+     * @param open 应用持有的打开状态。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @return 本次是否绘制了面板；本次关闭时仍返回 true，最终打开状态须读取 *open。
+     * @note 不提供确认按钮；操作控件紧接着本调用绘制。关闭后调用方负责业务，背景不铺整屏黑幕。
+     */
     bool sheet(const std::string& title, const std::string& body, bool* open,
                const Rect& box, const Style& st = Style());
     // 轻提示条（通常自己摆在右下角；生命周期由调用方用 bool 控制）
+    /**
+     * @brief 绘制轻量消息条。
+     * @param text UTF-8 消息。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @note 不内置计时或关闭状态，显示时长、位置和消失由调用方管理。
+     */
     void toast(const std::string& text, const Rect& box, const Style& st = Style());
 
     // Popover：返回调用时的打开状态；draw 在帧末执行，收到内容区矩形。
     // open 及回调引用的数据须存活至本帧结束；回调关闭面板不改变已返回的值。
+    /**
+     * @brief 绘制触发器并登记帧末弹出内容。
+     * @param label 触发按钮标题。
+     * @param open 应用持有的打开状态，须存活到帧末。
+     * @param content 内容区域请求的逻辑宽高。
+     * @param draw 帧末绘制回调，参数为内容矩形；捕获引用须存活到帧末。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @return 调用时的打开状态；回调内关闭不改变已返回结果。
+     * @note 浮层位置基于触发器安排，不修改外层布局。
+     */
     bool popover(const std::string& label, bool* open, const Rect& box, Vec2 content,
                  const std::function<void(const Rect&)>& draw, const Style& st = Style());
     // Hover Card：悬停时在帧末绘制只读内容；回调引用的数据须存活至本帧结束。
+    /**
+     * @brief 登记悬停显示的只读内容卡片。
+     * @param anchor 悬停触发区域。
+     * @param content 内容的请求逻辑宽高。
+     * @param draw 帧末绘制回调；引用数据须保持到帧末。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @note 只读提示用途，不适合需要持续键盘焦点的表单。
+     */
     void hover_card(const Rect& anchor, Vec2 content, const std::function<void(const Rect&)>& draw,
                     const Style& st = Style());
     // Alert Dialog：带确认/取消的模态框。返回 true 表示本帧点了确认。
     // 传 Style().destructive() 则确认键使用中性底和危险色文字。
+    /**
+     * @brief 绘制带确认和取消按钮的模态对话框。
+     * @param title UTF-8 标题。
+     * @param body UTF-8 正文。
+     * @param confirm 确认按钮文字。
+     * @param cancel 取消按钮文字。
+     * @param open 应用持有的打开状态。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @return 本帧确认被激活时为 true；取消不会返回 true。
+     * @note Style().destructive() 使用危险确认样式；仅返回 true 后提交业务操作。
+     */
     bool alert_dialog(const std::string& title, const std::string& body,
                       const std::string& confirm, const std::string& cancel,
                       bool* open, const Rect& box, const Style& st = Style());
     // Drawer：位置由 box 指定的模态面板。
+    /**
+     * @brief 绘制指定区域内的模态抽屉。
+     * @param title UTF-8 标题。
+     * @param open 应用持有的打开状态；nullptr 或关闭时不绘制。
+     * @param box 抽屉的逻辑区域；宽高须为正，调用方负责足够的内容空间。
+     * @param draw 立即执行的内容绘制回调，收到内部内容矩形；空回调仅绘制面板。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @return 本次是否绘制了抽屉；回调或本次关闭操作可将 *open 置为 false，最终状态须读取 *open。
+     * @note 回调只借用至调用结束；位置由 box 指定，不会自动为外围内容重新布局。
+     */
     bool drawer(const std::string& title, bool* open, const Rect& box,
                 const std::function<void(const Rect&)>& draw, const Style& st = Style());
     // Context Menu：在 area 内右键弹出（不占布局，弹层在鼠标位置）
+    /**
+     * @brief 登记区域内右键打开的动作菜单。
+     * @param area 可触发右键菜单的逻辑区域。
+     * @param items UTF-8 动作标签。
+     * @param clicked_index 选中时写入零基索引；只在返回 true 时读取。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @return 本帧选中菜单项时为 true。
+     * @note 不占布局，弹层在指针附近绘制；菜单关闭不执行应用业务。
+     */
     bool context_menu(const Rect& area, const std::vector<std::string>& items,
                       int* clicked_index, const Style& st = Style());
     // Combobox：可搜索的下拉选择（输入即过滤，上下键 + 回车）
+    /**
+     * @brief 绘制带搜索输入的下拉选择框。
+     * @param items UTF-8 候选项；索引对应原始列表。
+     * @param index 应用持有的零基选中索引；nullptr 不交互。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @return 本帧选中索引变化时为 true。
+     * @note 输入即时筛选，方向键选择、Enter 确认、Escape 关闭；过滤不改变原始 items 索引。
+     */
     bool combobox(const std::vector<std::string>& items, int* index,
                   const Rect& box, const Style& st = Style());
 
     // 可拖动分栏：ratio 是分隔线位置（0..1），拖动时更新
+    /**
+     * @brief 绘制可拖动分隔线并输出两侧区域。
+     * @param ratio 应用持有的分隔比例，使用 0..1。
+     * @param first 可选输出，第一侧内容区域。
+     * @param second 可选输出，第二侧内容区域。
+     * @param vertical 默认 true，竖分隔线形成左右两栏；false 为上下两栏。
+     * @param min_ratio 两侧最小比例，默认 0.15；调用方应保证 0 <= min_ratio <= 0.5。
+     * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
+     * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
+     * @return 本帧拖动改变比例时为 true。
+     * @note 分隔热区占据空间；函数只给出矩形，不绘制子内容。
+     */
     bool split_pane(float* ratio, const Rect& box, Rect* first, Rect* second,
                     bool vertical = true, float min_ratio = 0.15f, const Style& st = Style());
 
     // 将回调推迟到 end_frame()；按值捕获临时值，引用的数据须存活至帧末。
+    /**
+     * @brief 将回调推迟到当前帧 end_frame() 执行。
+     * @param fn 按值保存的回调；临时值须按值捕获，引用须保持至帧末。
+     * @note 回调只在 UI 线程执行，不是异步任务；不要在回调中销毁所属 Ui。
+     */
     void deferred(std::function<void()> fn);
 
     // 布局辅助（立即模式下的轻量自动布局）
     // 按 ratio = 宽/高，从宽度算出高度。
     // 立即模式里没有"容器组件"，所以它就是一个算矩形的小工具：
     //   Rect r = Ui::aspect_rect(cell, 16.0f / 9.0f);  ui.fill_rect(r, bg);
+    /**
+     * @brief 从区域宽度计算固定宽高比的矩形。
+     * @param box 提供 x、y、宽度的逻辑矩形。
+     * @param ratio 宽/高；应为正数，非正数时保留原矩形。
+     * @return 保留 x、y、w；正比例时高度为 w/ratio 四舍五入后的逻辑整数。
+     * @note 不限制结果到原高度；不是将内容缩放到 box 内。
+     */
     static Rect aspect_rect(const Rect& box, float ratio);
     // 顺序布局器
+    /**
+     * @brief 创建纵向顺序布局器。
+     * @param box 可用逻辑区域。
+     * @param gap 相邻元素间距，默认 0，应非负。
+     * @param pad 统一内边距，默认 0；正数先缩进 box，非正数不缩进。
+     * @return 借用当前 Ui 的值布局器，不注册控件状态。
+     * @note 不自动换行或计算内容高度；调用方负责请求尺寸。
+     */
     Stack vbox(const Rect& box, float gap = 0.0f, float pad = 0.0f);
+    /**
+     * @brief 创建横向顺序布局器。
+     * @param box 可用逻辑区域。
+     * @param gap 相邻元素间距，默认 0，应非负。
+     * @param pad 统一内边距，默认 0；正数先缩进 box，非正数不缩进。
+     * @return 借用当前 Ui 的值布局器，不注册控件状态。
+     * @note 不自动换行或计算内容高度；调用方负责请求尺寸。
+     */
     Stack hbox(const Rect& box, float gap = 0.0f, float pad = 0.0f);
 
     // 裁剪（几何与文字都会被限制在区域内）
+    /**
+     * @brief 压入绘制裁剪区域。
+     * @param r 逻辑裁剪矩形；与外层裁剪取交集。
+     * @note 同帧按后进先出顺序以 pop_clip() 配对；几何、文字及命中按有效区域处理。
+     */
     void push_clip(const Rect& r);
+    /**
+     * @brief 恢复外层裁剪区域。
+     * @note 与最近一次 push_clip() 配对，不要弹出滚动作用域内部拥有的裁剪。
+     */
     void pop_clip();
 
     // ---- 滚动 ----
@@ -1098,7 +3268,24 @@ public:
     //     });
     //
     // 滚轮只在鼠标位于 box 内时生效；返回的 drawn 可以直接断言"只画了一屏"。
+    /**
+     * @brief 创建垂直滚动视口。
+     * @param box 固定视口逻辑矩形，决定区域身份。
+     * @param content_h 内容总逻辑高度；小于视口高度时偏移上限为 0。
+     * @return 同帧内关闭的滚动作用域句柄。
+     * @note 作用域压入裁剪，偏移按区域和状态拥有者保存；绘制坐标需减去 sc.offset，析构收尾画滚动条。
+     */
     ScrollScope scroll(const Rect& box, float content_h);
+    /**
+     * @brief 按固定行高只构建可见项。
+     * @tparam F 可按 (int, const Rect&) 调用的行绘制器。
+     * @param box 列表视口逻辑矩形。
+     * @param count 总项数，非正数不调用回调。
+     * @param item_h 每行固定逻辑高度，须大于 0.01 才构建可见项。
+     * @param draw 立即调用的可见行回调，接收原始零基索引与已减滚动偏移的行矩形。
+     * @return 本帧调用 draw 的行数。
+     * @note F 必须可按 (int, const Rect&) 调用；函数内自动管理视口与滚动条，不支持可变行高。
+     */
     template <class F>
     int scroll(const Rect& box, int count, float item_h, F&& draw) {
         ScrollScope sc = scroll(box, float(std::max(count, 0)) * item_h);
@@ -1116,12 +3303,47 @@ public:
     }
 
     // 低层零件：自己算可见区间、自己画，只要偏移与滚动条
+    /**
+     * @brief 更新滚动并计算固定行高的可见范围。
+     * @param box 逻辑视口，应与 scroll_bar() 使用相同区域。
+     * @param count 总行数；负数按 0。
+     * @param item_h 固定逻辑行高，应为正数。
+     * @param first 可选输出，首个可见零基索引。
+     * @param last 可选输出，最后可见零基索引，包含此项。
+     * @return 当前逻辑滚动偏移；空列表输出 first=0、last=-1。
+     * @note 低层接口不自动压入裁剪或绘制滚动条，调用方自行配对。
+     */
     float scroll_visible(const Rect& box, int count, float item_h, int* first, int* last);
+    /**
+     * @brief 为已有滚动区域绘制并处理滚动条。
+     * @param box 与滚动区域相同的逻辑视口。
+     * @param content_h 内容总逻辑高度。
+     * @note 与 scroll_visible() 共用偏移；不重复配合已自动收尾的 ScrollScope 使用。
+     */
     void  scroll_bar(const Rect& box, float content_h);
+    /**
+     * @brief 查询区域保存的滚动偏移。
+     * @param box 相同坐标和状态作用域下的视口区域。
+     * @return 逻辑偏移；区域尚未登记时返回 0。
+     */
     float scroll_offset(const Rect& box) const;
+    /**
+     * @brief 将指定固定高度行尽量滚动到视口顶部。
+     * @param box 列表逻辑视口。
+     * @param index 目标零基索引；负数按 0，最终偏移按内容范围钳制。
+     * @param item_h 固定行高，应为正数。
+     * @param count 总行数；负数按 0。
+     * @note 列表末尾可能因剩余内容不足而不能贴到顶部。
+     */
     void  scroll_to_index(const Rect& box, int index, float item_h, int count);
 
+    /**
+     * @brief 内部实现的前置声明，不属于稳定应用扩展接口。
+     */
     struct Impl;
+    /**
+     * @brief 内部实现指针，由 Ui 自身管理；应用不得删除、替换或依赖其结构稳定性。
+     */
     Impl* impl = nullptr;
 
 private:
@@ -1136,13 +3358,37 @@ private:
 // 子控件基于返回值定位。radius、Style().blur(...) 和 Style().background(...) 可调节材质。
 //   GlassPanel panel(64.0f);
 //   Rect r = panel.draw(ui, bounds, 18.0f, Style().blur(14.0f).background(tint));
+/**
+ * @brief 由应用持有拖动状态的玻璃面板；子控件使用 draw() 返回的实际矩形定位。
+ */
 class GlassPanel {
 public:
+    /**
+     * @brief 创建应用持有的可拖动玻璃面板状态。
+     * @param drag_height 顶部拖动区的逻辑高度，默认 72；应为非负值。
+     */
     explicit GlassPanel(float drag_height = 72.0f) : drag_height_(drag_height) {}
 
+    /**
+     * @brief 绘制面板并处理顶部拖动。
+     * @param ui 本帧的所属 Ui，借用至调用结束。
+     * @param bounds 初始位置和尺寸，逻辑像素；后续拖动叠加保存的偏移。
+     * @param radius 圆角半径，默认 12。
+     * @param st 默认 Style()；支持 blur() 和 background() 设置材质。
+     * @return 面板本帧的实际逻辑矩形，子内容须据此定位。
+     * @note 应用须跨帧保留同一面板对象；先绘制背景，再调用，再绘制子内容。
+     * 可拖动标题区支持 Tab 聚焦和方向键移动；Shift 加快移动。
+     */
     Rect draw(Ui& ui, const Rect& bounds, float radius = 12.0f,
               const Style& st = Style());
+    /**
+     * @brief 更新顶部可拖动区高度。
+     * @param height 逻辑高度；负数按 0。
+     */
     void set_drag_height(float height) { drag_height_ = std::max(0.0f, height); }
+    /**
+     * @brief 清除拖动偏移和拖动状态，回到 draw() 提供的 bounds。
+     */
     void reset() { offset_x_ = offset_y_ = 0.0f; dragging_ = false; }
 
 private:
@@ -1157,128 +3403,341 @@ private:
 // =============================================================================
 
 // 窗口配置。C++17 用 WindowConfig cfg; cfg.width = ...; 按需覆盖默认值。
+/**
+ * @brief 创建窗口时复制的配置；尺寸使用逻辑像素，未设置项采用字段初始值。
+ */
 struct WindowConfig {
+    /**
+     * @brief 初始客户区逻辑宽度，默认 1180；提供正值。
+     */
     int         width  = 1180;
+    /**
+     * @brief 初始客户区逻辑高度，默认 760；提供正值。
+     */
     int         height = 760;
+    /**
+     * @brief UTF-8 窗口标题，默认 aino。
+     */
     std::string title  = "aino";
 
     // ---- 图标 ----
     // Windows: .ico; macOS: image or .icns for Dock; X11: _NET_WM_ICON。
     // Wayland 通过 app_id 和桌面 .desktop 文件匹配图标。
+    /**
+     * @brief UTF-8 图标路径，默认空串；Windows 使用 ICO，macOS 使用图像或 ICNS，X11 使用图像；Wayland 以 app_id 匹配桌面图标。
+     */
     std::string icon_path;
 
     // ---- 字体 ----
     // font_path 是字体**文件**（.ttf / .otf），库会先把它注册进本进程，
     // 再按文件里 `name` 表写着的家族名排版 —— 所以不用手工填家族名。
     // 只填 font_family 则使用系统已安装的家族名。两个都填时：先注册文件，
-    // 家族名以文件为准；注册失败才退回 font_family。
+    // 家族名以文件解析结果为准；解析失败才退回 font_family。
     // Linux 不注册字体文件；解析出的家族名仍通过 fontconfig 匹配。
+    /**
+     * @brief 可选 TTF/OTF/TTC 字体文件的 UTF-8 路径，默认空串；仅给文件名时查找常见系统/用户字体目录。优先从文件解析家族名（TTC 取首个字体），解析失败沿用 font_family。Windows/macOS 尝试进程内注册，Linux 仅通过 fontconfig 匹配家族，不注册文件。
+     */
     std::string font_path;
+    /**
+     * @brief 比例字体家族，默认空串使用平台默认；与 font_path 同时设置时有效文件的家族名优先。
+     */
     std::string font_family;            // 空 = 平台默认无衬线
+    /**
+     * @brief 等宽字体家族，默认空串使用平台等宽字体。
+     */
     std::string font_family_mono;       // 空 = Consolas / 平台等宽
 
     // ---- 尺寸约束（逻辑像素；0 = 不限制）----
     // 只填 min 就是"不许拖得比这更小"，两个都不填就是随便拖。
+    /**
+     * @brief 最小逻辑宽度，默认 0 不限制；设置时应不大于有效 max_width。
+     */
     int min_width  = 0;
+    /**
+     * @brief 最小逻辑高度，默认 0 不限制；设置时应不大于有效 max_height。
+     */
     int min_height = 0;
+    /**
+     * @brief 最大逻辑宽度，默认 0 不限制；非零时应不小于 min_width。
+     */
     int max_width  = 0;
+    /**
+     * @brief 最大逻辑高度，默认 0 不限制；非零时应不小于 min_height。
+     */
     int max_height = 0;
 
     // 关掉后去掉可拖拽的边框与最大化按钮（X11 上只能靠 WM 尊重 size hints）。
+    /**
+     * @brief 是否允许用户调整窗口尺寸，默认 true；Linux 的最终行为由窗口管理器或 compositor 决定。
+     */
     bool resizable = true;
 
     // 首次显示时居中到当前显示器的工作区（不含任务栏）。
+    /**
+     * @brief 首次显示时请求在工作区居中，默认 true；Wayland 不允许应用指定窗口位置。
+     */
     bool center = true;
 
     // Windows：关掉后不声明进程 DPI 感知，由系统缩放；只有第一个窗口说了算。
     // Linux：关掉后固定以 1 倍栅格绘制；Wayland 的输出缩放由 compositor 协调。
+    /**
+     * @brief 是否使用 HiDPI 绘制，默认 true；Windows 的进程 DPI 模式由首个窗口确定，Linux false 使用 1 倍栅格，macOS false 不启用 Retina 比例。
+     */
     bool high_dpi = true;
 
-    /** @brief Wayland 的桌面标识，应与 .desktop 文件名一致；其他后端忽略。 */
+    /**
+     * @brief Wayland 桌面标识，默认 aino；应与 .desktop 文件名一致，其他后端忽略。
+     */
     std::string app_id = "aino";
+
+    /**
+     * @brief 动画重绘频率上限（帧/秒）；默认 0 跟随显示器刷新率。
+     * @note 非零有限值钳制到 1..240，同时设置指针移动反馈上限；非有限值忽略并输出诊断。
+     * 仅影响 run() 的按需调度，不会启动持续重绘，也不限制手动 render()。
+     */
+    float anim_fps = 0.0f;
+
+    // ---- Android（NativeActivity）----
+    /**
+     * @brief Android 系统窗口的借用指针，默认 nullptr；其他平台忽略。
+     * @note 在 AINO_ANDROID_MAIN 的应用回调中设置为 app->window；不取得 ANativeWindow 所有权，系统收回后由后端停止绘制。
+     */
+    void* native_surface = nullptr;
+
+    // Android 软键盘桥的 Java 类全名（例："com.example.myapp.AinoImeView"）。
+    // 留空 = 不启用软键盘：应用照常运行（硬件键盘仍可打字）。
+    // 该类需提供四个 native 方法（imeCommitText/imeKey/imeInsets/imeDeleteSurrounding）与静态
+    // 方法（attach/showIme/hideIme/detach）；本仓库 android/app/java 下有一份模板，
+    // 复制进你自己的包、改包名即可 —— aino 通过 RegisterNatives 动态绑定，
+    // 不依赖 JNI 的包名符号约定。
+    /**
+     * @brief 可选软键盘桥的 Java 类全名，默认空串禁用软键盘；其他平台忽略。
+     * @note 使用点分包名，例如 com.example.AinoImeView；模板见 android/app/java，回调通过 RegisterNatives 绑定，detach 负责释放编辑视图。
+     */
+    std::string ime_java_class;
+
+    // 渲染密度上限（0 = 跟满窗口物理分辨率，默认）。Android 的缓冲按
+    // window*render_scale 设置并由 SurfaceFlinger 放大，窗口尺寸变化时按新
+    // 尺寸重分配 —— 转屏/分屏自动跟随。小于 1 可用像素数换帧预算（省电），
+    // 逻辑布局不受影响。桌面端忽略此字段。
+    /**
+     * @brief Android 渲染分辨率倍率，默认 0 使用完整物理分辨率；其他平台忽略。
+     * @note 正数钳制到 0.25..1，非正数使用 1；应为有限值。缩小缓冲由系统放大，逻辑布局尺寸保持一致。
+     */
+    float render_scale = 0.0f;
 };
 
-/** @brief 原生窗口与事件循环；除 wake()/close() 外，在所属 UI 线程操作。
- * macOS 必须使用主线程；后台调用者须在窗口析构前结束。
+/**
+ * @brief 拥有原生窗口、Ui 和事件循环的非复制对象。
+ * @note 除 wake()/close() 外，方法仅在所属 UI 线程调用；macOS 必须在主线程创建与运行。
+ * @note 析构前须结束所有可能调用窗口的后台任务；不要在自身绘制回调内销毁窗口。
  */
 class Window {
 public:
+    /**
+     * @brief 按配置创建原生窗口及绘制资源。
+     * @param cfg 创建时复制的配置；之后改变原 cfg 不影响窗口。
+     * @note 创建后用 ok() 判断是否成功；macOS 必须位于主线程。
+     */
     explicit Window(const WindowConfig& cfg);
+    /**
+     * @brief 关闭并释放原生窗口、Ui 与后端资源。
+     * @note 在所属 UI 线程销毁；先停止并等待所有访问窗口的后台线程，不能从本窗口绘制回调内销毁。
+     */
     ~Window();
+    /**
+     * @brief 禁止复制原生窗口及事件循环。
+     */
     Window(const Window&) = delete;
+    /**
+     * @brief 禁止复制赋值。
+     */
     Window& operator=(const Window&) = delete;
+    /**
+     * @brief 禁止移动窗口，后台通知和平台回调依赖稳定对象地址。
+     */
     Window(Window&&) = delete;
+    /**
+     * @brief 禁止移动赋值。
+     */
     Window& operator=(Window&&) = delete;
 
+    /**
+     * @brief 查询原生窗口是否创建成功。
+     * @return 可正常使用窗口时为 true；失败为 false。
+     */
     bool ok() const;                   // 创建是否成功
+    /**
+     * @brief 取得本窗口持有的 Ui。
+     * @return 借用引用，生命周期不超过窗口。
+     * @note 仅窗口 UI 线程使用；不能把该引用交给后台线程绘制。
+     */
     Ui&  ui();
 
+    /**
+     * @brief 复制并应用本窗口主题。
+     * @param t 完整主题值。
+     * @note 同值主题不重复更新；字体家族改变会重配字体缓存。
+     */
     void set_theme(const Theme& t);
+    /**
+     * @brief 更新原生窗口标题。
+     * @param title UTF-8 标题，调用后由窗口复制保存。
+     */
     void set_title(const std::string& title);
+    /**
+     * @brief 请求调整客户区逻辑尺寸。
+     * @param width 新的逻辑宽度，提供正值。
+     * @param height 新的逻辑高度，提供正值。
+     * @note 实际尺寸受系统、尺寸约束和 compositor 配置影响；以 width()/height() 为准。
+     */
     void set_size(int width, int height);
+    /**
+     * @brief 读取当前客户区逻辑宽度。
+     * @return 已除以 DPI 缩放的逻辑像素宽度。
+     */
     int  width() const;
+    /**
+     * @brief 读取当前客户区逻辑高度。
+     * @return 已除以 DPI 缩放的逻辑像素高度。
+     */
     int  height() const;
+    /**
+     * @brief 读取当前逻辑到物理像素的缩放。
+     * @return 例如 1.5 表示 150%；可随窗口所在显示器变化。
+     */
     float dpi_scale() const;
+    /**
+     * @brief 查询窗口是否已停止运行。
+     * @return 收到关闭请求或窗口循环结束时为 true。
+     */
     bool should_close() const;
+    /**
+     * @brief 请求关闭此窗口并唤醒事件循环。
+     * @note 可跨线程调用；不会自动关闭同线程的其它窗口，也不等于立刻析构。后台调用须在窗口析构前结束。
+     */
     void close();
 
     // 请求下一帧。帧回调内会忽略此调用；帧外的主线程更新可使用它。
     // 跨线程叫醒主循环请使用 wake()。
+    /**
+     * @brief 在所属 UI 线程的帧外请求一次重绘。
+     * @note 帧回调内忽略；不会从后台安全唤醒等待，跨线程使用 wake()。
+     */
     void request_repaint();
 
     // 唤醒阻塞的主循环并请求一帧，可跨线程调用；应用数据仍须自行同步。
     // 不调用 Xlib/AppKit；后台线程须在窗口析构前结束，不要分离捕获窗口引用的线程。
+    /**
+     * @brief 跨线程唤醒主循环并请求绘制。
+     * @note 只负责通知；应用数据仍需自行同步。窗口必须存活，析构前停止并等待后台调用者。
+     */
     void wake();
 
-    // 常驻动画（spinner / 光标闪烁 / hover 插值）的重绘帧率上限，默认 60fps。
+    // 动画重绘频率默认跟随所在显示器；取不到刷新率时回退到 60 Hz。
     // 软件光栅化下，一个"一直在动"的组件会让整窗每帧重画；窗口越大越贵。
     // 把它调到 30 或 20 能近乎线性地砍掉这部分 CPU（代价：动画略顿）。
+    /**
+     * @brief 设置持续动画的重绘频率上限。
+     * @param fps 显式目标上限，钳制到 1..240；未调用时跟随显示器刷新率。
+     * @note 同时重置移动反馈的上限；不会创建无条件绘制循环，仍按事件和动画需求排帧。
+     */
     void set_anim_fps(float fps);
 
-    // 指针移动时的悬停反馈帧率上限，默认跟着 set_anim_fps（60fps）。
+    // 指针移动时的悬停反馈帧率上限，默认跟随显示器/动画频率。
     //
     // 注意"帧率"在这里的含义：aino 没有渲染循环，空闲时一帧都不画（0% CPU）。
     // 只有指针真的移动、而且**悬停目标变了**才会排帧 —— 在同一个按钮上抖鼠标
     // 是 0 帧，扫过一排条目是满刷新率。所以这个上限平时根本碰不到，只有
     // "鼠标持续高速划过大量控件"时才会生效。想更省电可以调到 30。
+    /**
+     * @brief 设置指针移动反馈的重绘频率上限。
+     * @param fps 目标上限，钳制到 1..240；初始跟随动画上限。
+     * @note 不改变动画频率；没有输入与动画时仍等待事件。
+     */
     void set_move_fps(float fps);
 
     // 关掉"指针在同一控件内移动就不重绘"的优化。默认开启。
     // 只有一种应用需要关：帧回调里画了跟着指针跑、又不经过任何控件的东西
     // （自定义准星、拖影、画板笔迹）。
+    /**
+     * @brief 设置同一控件内移动指针时跳过重绘的优化。
+     * @param on 默认 true；false 使准星、画板等可按指针移动更新。
+     * @note 只关闭悬停跳帧，不会使空闲窗口持续绘制。
+     */
     void set_hover_skip(bool on);
 
     // 主循环：事件驱动。有事件就处理，没事件就阻塞在内核等待 —— 空闲 0% CPU。
     // frame 回调只在"需要重绘"时被调用，所以它可以放心地重建整个 UI。
+    /**
+     * @brief 运行当前线程的事件驱动主循环。
+     * @param frame 需要绘制时调用的回调，收到本窗口 Ui；引用状态须保持至循环结束。
+     * @note 自动 begin/end/present；无事件及动画时等待。不可在绘制回调中嵌套运行或销毁窗口，macOS 只在主线程运行。
+     */
     void run(const std::function<void(Ui&)>& frame);
-    /** @brief 注册同线程子窗口的绘制回调，由该线程正在运行的 run() 派发。
-     * @note 按值持有回调。窗口及回调状态必须在所属 UI 线程销毁，不能在自身回调中销毁窗口。
-     * macOS 的窗口与事件循环必须位于主线程；清空回调可停止自动绘制。
+    /**
+     * @brief 注册同线程多窗口的持久绘制回调。
+     * @param frame 按值保存的回调；空回调停止自动绘制。
+     * @note 由此线程正在运行的 run() 派发；被引用的状态须保持至注销回调或窗口销毁，销毁须在所属 UI 线程。
      */
     void set_frame_callback(std::function<void(Ui&)> frame);
 
     // 单步：给需要自己控制循环的人用
+    /**
+     * @brief 单步处理一批平台事件。
+     * @return 窗口仍运行为 true；已关闭为 false。
+     * @note 自管事件循环时与 render() 配合；只处理事件，不自动替代业务绘制。
+     */
     bool poll();                       // 处理一批消息，返回是否仍存活
+    /**
+     * @brief 使用已注册的绘制回调同步渲染一帧。
+     * @note 仅所属 UI 线程，不可嵌套 render()；通常由 run() 调度。
+     */
     void render();
+    /**
+     * @brief 使用指定回调同步绘制并呈现一帧。
+     * @param frame 本次绘制回调；引用只需保持至此调用结束。
+     * @note 包含 begin_frame()/end_frame()/present；不能在正在执行的帧内再次调用。
+     */
     void render(const std::function<void(Ui&)>& frame); // 同步绘制一帧，含 begin/end/present
 
     // 剪贴板（input 组件的复制粘贴用）
-    /** @brief 写入系统剪贴板；失败返回 false，调用者应保留原始内容。 */
+    /**
+     * @brief 尝试写入系统文本剪贴板。
+     * @param text UTF-8 文本。
+     * @return 写入成功为 true；失败为 false，调用方须保留原内容。
+     * @note 只能在 UI 线程调用；Linux 桌面可能要求有效输入 serial 或焦点，写入失败不能据此删除选区。
+     */
     bool try_set_clipboard(const std::string& text);
-    /** @brief 在窗口线程交付剪贴板内容；不阻塞等待 X11/Wayland 数据，失败交付空串。
-     * 每个窗口只保留一个请求；销毁窗口会取消回调。
+    /**
+     * @brief 请求文本剪贴板并在窗口线程回调。
+     * @param complete 接收 UTF-8 字符串的回调；失败时收到空串。
+     * @note X11/Wayland 接收不阻塞等待；每窗口只保留一个待交付请求，新请求替代旧请求，销毁窗口会取消。回调可能当场或稍后执行，捕获对象须保持有效。
      */
     void request_clipboard(std::function<void(std::string)> complete);
+    /**
+     * @brief 同步读取系统文本剪贴板。
+     * @return UTF-8 文本；失败或没有支持的文本格式返回空串。
+     * @note Linux 上可等待协议数据而阻塞 UI；交互路径优先 request_clipboard()，不能从空串区分失败和空内容。
+     */
     std::string clipboard() const;
 
+    /**
+     * @brief 原生窗口内部实现的前置声明，不是稳定公共扩展接口。
+     */
     struct Impl;
+    /**
+     * @brief 内部实现指针，由 Window 自身管理；不得自行删除、替换或跨线程访问。
+     */
     Impl* impl = nullptr;
 };
 
 /**
- * @brief 在创建窗口之前调用；处理短时系统图标解码子进程，并为普通启动启用隔离。
- * @return -1 表示继续应用启动，非负值表示工作进程已处理，应立即作为退出码返回。
- * @note Linux 复用当前可执行文件；其他平台返回 -1。未接入的应用保持进程内解码。
+ * @brief 在创建任何窗口前处理系统图标解码工作进程入口。
+ * @param argc main() 接收的原始参数数量。
+ * @param argv main() 接收的原始参数数组；调用期间有效。
+ * @return -1 表示继续正常启动；非负值表示工作进程已处理，立即将其作为进程退出码。
+ * @note Linux 可复用当前可执行文件隔离图标解码；其他平台返回 -1。未接入应用继续使用进程内解码。
  */
 int system_icon_worker_entry(int argc, char** argv);
 
@@ -1314,6 +3773,26 @@ int system_icon_worker_entry(int argc, char** argv);
 #  include <X11/cursorfont.h>   // XC_left_ptr / XC_hand2 ...
 #  include <X11/keysym.h>
 #  include <X11/Xatom.h>
+#  include <X11/XKBlib.h>
+#elif defined(AINO_PLATFORM_ANDROID)
+#  include <unistd.h>
+#  include <time.h>
+#  include <sys/system_properties.h>
+#  include <android/log.h>
+#  include <android/looper.h>
+#  include <android/input.h>
+#  include <android/configuration.h>
+#  include <android/choreographer.h>
+#  include <dlfcn.h>
+#  include <android/font.h>            // AFont_getFontFilePath（API 29+）
+#  include <android/font_matcher.h>    // AFontMatcher：按文字 run 选字体（API 29+）
+#  include <android/native_activity.h> // 会带上 native_window / rect / window 等头
+#  include <android/input.h>
+#  include <android/looper.h>
+#  include <ft2build.h>                // FreeType：不在仓库里，Android 构建由
+                                       // CMake 下载官方源码包静态链接（见
+                                       // android/CMakeLists.txt）
+#  include FT_FREETYPE_H
 #endif
 #if defined(AINO_PLATFORM_UNIX)
 #  include <unistd.h>
@@ -1374,12 +3853,21 @@ extern char** environ;
 #include <list>
 #include <limits>
 #include <unordered_map>
+#include <unordered_set>
+#include <map>
 #include <type_traits>
 #include <deque>
 #include <memory>
 #include <fstream>
 #include <atomic>
 #include <mutex>
+#if !defined(AINO_DISABLE_SIMD) && (defined(__aarch64__) || defined(_M_ARM64))
+#  include <arm_neon.h>
+#  define AINO_CPU_NEON 1
+#elif !defined(AINO_DISABLE_SIMD) && (defined(_M_X64) || defined(__SSE2__))
+#  include <emmintrin.h>
+#  define AINO_CPU_SSE2 1
+#endif
 #if !defined(AINO_PLATFORM_WINDOWS)
 #  include <poll.h>
 #  include <fcntl.h>
@@ -1401,6 +3889,13 @@ template<class Fn> struct ScopeExit {
 //  8.1  基础工具
 // =============================================================================
 
+/**
+ * @brief 将有限浮点值限制到闭区间。
+ * @param v 待限制值。
+ * @param lo 下限，应不大于 hi。
+ * @param hi 上限。
+ * @return 区间内的值；不处理 NaN。
+ */
 inline float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
 // 表格单元格是不是"数字"：可选正负号 + 数字 + 小数点 + 千分位 + 结尾的 %/单位。
@@ -1427,6 +3922,13 @@ inline bool looks_numeric(const std::string& s) {
     return true;
 }
 inline int   clampi(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
+/**
+ * @brief 对两个浮点值线性插值。
+ * @param a 起点。
+ * @param b 终点。
+ * @param t 插值比例，通常 0..1；不钳制，允许外推。
+ * @return a + (b-a)*t。
+ */
 inline float lerpf(float a, float b, float t) { return a + (b - a) * t; }
 
 // FNV-1a 64 位：给立即模式的组件生成稳定 ID
@@ -1448,28 +3950,30 @@ inline uint64_t make_id(const char* kind, const Rect& r, uint64_t extra = 0) {
 }
 
 // -----------------------------------------------------------------------------
-//  UTF-8 <-> 码点（文本编辑必须按码点走，否则中文会被截断）
+//  UTF-8 与码点转换；字素编辑边界见下方 GraphemeMap。
 // -----------------------------------------------------------------------------
 inline int utf8_decode_n(const char* s, size_t avail, uint32_t* out) {
     const uint8_t* p = reinterpret_cast<const uint8_t*>(s);
     if (avail == 0) { *out = 0; return 0; }
     if (p[0] < 0x80) { *out = p[0]; return 1; }
-    if ((p[0] & 0xE0) == 0xC0) {
-        *out = avail >= 2 ? (((p[0] & 0x1Fu) << 6) | (p[1] & 0x3Fu)) : 0xFFFD;
-        return 2;
+    *out = 0xFFFD;
+    const int length = p[0] >= 0xC2 && p[0] <= 0xDF ? 2
+                     : p[0] >= 0xE0 && p[0] <= 0xEF ? 3
+                     : p[0] >= 0xF0 && p[0] <= 0xF4 ? 4 : 0;
+    if (!length) return 1;
+    uint32_t cp = p[0] & (length == 2 ? 0x1Fu : length == 3 ? 0x0Fu : 0x07u);
+    for (int i = 1; i < length; ++i) {
+        // Consume the maximal valid prefix of an ill-formed sequence, never past avail.
+        if (size_t(i) >= avail || (p[i] & 0xC0u) != 0x80u) return i;
+        if (i == 1 && ((p[0] == 0xE0 && p[i] < 0xA0) || (p[0] == 0xED && p[i] >= 0xA0)
+            || (p[0] == 0xF0 && p[i] < 0x90) || (p[0] == 0xF4 && p[i] >= 0x90))) return 1;
+        cp = (cp << 6) | (p[i] & 0x3Fu);
     }
-    if ((p[0] & 0xF0) == 0xE0) {
-        *out = avail >= 3 ? (((p[0] & 0x0Fu) << 12) | ((p[1] & 0x3Fu) << 6) | (p[2] & 0x3Fu)) : 0xFFFD;
-        return 3;
-    }
-    if ((p[0] & 0xF8) == 0xF0) {
-        *out = avail >= 4 ? (((p[0] & 0x07u) << 18) | ((p[1] & 0x3Fu) << 12)
-                            | ((p[2] & 0x3Fu) << 6) | (p[3] & 0x3Fu)) : 0xFFFD;
-        return 4;
-    }
-    *out = 0xFFFD; return 1;
+    *out = cp;
+    return length;
 }
 inline int utf8_encode(uint32_t cp, char* out) {
+    if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) cp = 0xFFFD;
     if (cp < 0x80) { out[0] = char(cp); return 1; }
     if (cp < 0x800) { out[0] = char(0xC0 | (cp >> 6)); out[1] = char(0x80 | (cp & 0x3F)); return 2; }
     if (cp < 0x10000) {
@@ -1480,6 +3984,12 @@ inline int utf8_encode(uint32_t cp, char* out) {
     out[2] = char(0x80 | ((cp >> 6) & 0x3F)); out[3] = char(0x80 | (cp & 0x3F));
     return 4;
 }
+/**
+ * @brief 将 UTF-8 文本解码为 Unicode 码点序列。
+ * @param s UTF-8 输入，调用期间借用。
+ * @return 独立持有的码点数组；非法序列以 U+FFFD 替代。
+ * @note 码点不等于用户感知字符；编辑边界使用 utf8_*grapheme 工具。
+ */
 inline std::vector<uint32_t> utf8_codepoints(const std::string& s) {
     std::vector<uint32_t> cps;
     size_t i = 0;
@@ -1491,36 +4001,101 @@ inline std::vector<uint32_t> utf8_codepoints(const std::string& s) {
     }
     return cps;
 }
+/**
+ * @brief 将码点数组的指定片段编码为 UTF-8。
+ * @param cps Unicode 标量值数组；surrogate 和超出 U+10FFFF 的值替换为 U+FFFD。
+ * @param from 起始码点下标，默认 0；钳制到数组长度。
+ * @param count 编码数量，默认 SIZE_MAX 表示至末尾；超出剩余范围时截断。
+ * @return 独立持有的 UTF-8 字符串，范围末端截到数组长度。
+ */
 inline std::string utf8_from_codepoints(const std::vector<uint32_t>& cps, size_t from = 0, size_t count = SIZE_MAX) {
     std::string out;
     char buf[8];
-    size_t end = (count == SIZE_MAX) ? cps.size() : std::min(cps.size(), from + count);
+    from = std::min(from, cps.size());
+    const size_t end = from + std::min(count, cps.size() - from);
     for (size_t i = from; i < end; ++i) {
         int n = utf8_encode(cps[i], buf);
         out.append(buf, size_t(n));
     }
     return out;
 }
+
+// Android InputConnection 删除的是选区两侧，不是选区本身。UTF-16 长度若落在
+// surrogate pair 内，向外扩为一个完整码点，避免产生非法 UTF-8。每条事件立即
+// 更新光标/选区，因此同帧 commit/delete/commit 不会被布尔按键合并或重排。
+inline bool apply_ime_edits(std::string& text, int& caret, int& anchor,
+                            const std::vector<Input::TextEdit>& edits, bool multiline) {
+    if (edits.empty()) return false;
+    const std::string original = text;
+    for (const auto& edit : edits) {
+        auto cps = utf8_codepoints(text);
+        const int size = int(cps.size());
+        caret = std::max(0, std::min(caret, size));
+        if (anchor >= 0) anchor = std::min(anchor, size);
+        const int lo = anchor < 0 ? caret : std::min(caret, anchor);
+        const int hi = anchor < 0 ? caret : std::max(caret, anchor);
+        if (edit.kind == Input::TextEdit::Commit) {
+            std::string filtered;
+            for (unsigned char c : edit.text)
+                if ((c >= 32 && c != 127) || (multiline && c == '\n')) filtered.push_back(char(c));
+            if (filtered.empty()) continue;
+            const auto insert = utf8_codepoints(filtered);
+            cps.erase(cps.begin() + lo, cps.begin() + hi);
+            cps.insert(cps.begin() + lo, insert.begin(), insert.end());
+            caret = lo + int(insert.size());
+            anchor = -1;
+        } else {
+            if (edit.before < 0 || edit.after < 0) continue;
+            int begin = lo, end = hi;
+            int64_t before = edit.before, after = edit.after;
+            while (begin > 0 && before > 0) {
+                --begin;
+                before -= edit.code_points || cps[size_t(begin)] <= 0xFFFF ? 1 : 2;
+            }
+            while (end < size && after > 0) {
+                after -= edit.code_points || cps[size_t(end)] <= 0xFFFF ? 1 : 2;
+                ++end;
+            }
+            cps.erase(cps.begin() + hi, cps.begin() + end);
+            cps.erase(cps.begin() + begin, cps.begin() + lo);
+            caret -= lo - begin;
+            if (anchor >= 0) anchor -= lo - begin;
+        }
+        text = utf8_from_codepoints(cps);
+    }
+    return text != original;
+}
 // 码点计数：单遍扫描，**不分配**。老实现是 utf8_codepoints(s).size()，每调一次
 // 就要为整串分配一个 uint32 数组 —— 输入框/多行文本框每帧都调它，20 万字的文档
-// 每帧白分配 800 KB。前进步长只由首字节决定，与 utf8_codepoints 的计数完全一致。
+// 每帧白分配 800 KB。与 utf8_codepoints 共用解码规则，非法序列也保持相同计数。
+/**
+ * @brief 不分配临时数组地统计 UTF-8 码点数。
+ * @param s 有效 UTF-8 输入。
+ * @return 码点数；不合并组合符号、emoji ZWJ 等字素。
+ * @note 非法序列按替换字符计数；输入规模须能用 int 表示计数。
+ */
 inline int utf8_count(const std::string& s) {
     const unsigned char* p = reinterpret_cast<const unsigned char*>(s.data());
     const size_t n = s.size();
     int count = 0;
     size_t i = 0;
     while (i < n) {
-        const unsigned char c = p[i];
-        size_t step = 1;
-        if ((c & 0xE0u) == 0xC0u) step = 2;
-        else if ((c & 0xF0u) == 0xE0u) step = 3;
-        else if ((c & 0xF8u) == 0xF0u) step = 4;
-        i += step;
+        if (p[i] < 0x80u) ++i;
+        else {
+            uint32_t cp;
+            i += size_t(utf8_decode_n(s.data() + i, n - i, &cp));
+        }
         ++count;
     }
     return count;
 }
 // 取第 idx 个码点之前的字节偏移
+/**
+ * @brief 将码点位置转换为 UTF-8 字节偏移。
+ * @param s UTF-8 输入。
+ * @param idx 零基码点位置；非正数返回 0，超过码点数返回末尾。
+ * @return 第 idx 个码点之前的字节偏移，可等于 s.size()。
+ */
 inline size_t utf8_byte_offset(const std::string& s, int idx) {
     size_t i = 0; int k = 0;
     while (i < s.size() && k < idx) { uint32_t cp; i += size_t(utf8_decode_n(s.c_str() + i, s.size() - i, &cp)); ++k; }
@@ -1630,6 +4205,9 @@ struct GraphemeMap {
             byte_offsets.push_back(byte);
         }
         boundaries.push_back(0);
+        size_t regional_run = !codepoints.empty() && unicode_grapheme_ri(codepoints[0]) ? 1 : 0;
+        size_t last_base = !codepoints.empty() && !unicode_grapheme_extend(codepoints[0]) ? 0 : SIZE_MAX;
+        bool previous_zwj_pictographic = false;
         for (size_t i = 1; i < codepoints.size(); ++i) {
             const uint32_t prev = codepoints[i - 1], cur = codepoints[i];
             bool split = true;
@@ -1643,21 +4221,19 @@ struct GraphemeMap {
             else if (unicode_grapheme_extend(cur) || cur == 0x200D || unicode_grapheme_spacing_mark(cur)) split = false;
             else if (unicode_grapheme_prepend(prev)) split = false;
             else if (prev == 0x200D && unicode_extended_pictographic(cur)) {
-                size_t j = i - 1;
-                while (j > 0 && unicode_grapheme_extend(codepoints[j - 1])) --j;
-                if (j > 0 && unicode_extended_pictographic(codepoints[j - 1])) split = false;
+                if (previous_zwj_pictographic) split = false;
             } else if (unicode_grapheme_ri(prev) && unicode_grapheme_ri(cur)) {
-                size_t count = 0, j = i;
-                while (j > 0 && unicode_grapheme_ri(codepoints[j - 1])) { ++count; --j; }
-                split = (count % 2u) == 0u;
+                split = (regional_run % 2u) == 0u;
             } else if (unicode_grapheme_virama(prev)) {
                 split = false;
             } else {
-                size_t j = i;
-                while (j > 0 && unicode_grapheme_extend(codepoints[j - 1])) --j;
-                if (j > 0 && unicode_grapheme_virama(codepoints[j - 1])) split = false;
+                if (last_base != SIZE_MAX && unicode_grapheme_virama(codepoints[last_base])) split = false;
             }
             if (split) boundaries.push_back(i);
+            previous_zwj_pictographic = cur == 0x200D && last_base != SIZE_MAX
+                && unicode_extended_pictographic(codepoints[last_base]);
+            if (!unicode_grapheme_extend(cur)) last_base = i;
+            regional_run = unicode_grapheme_ri(cur) ? regional_run + 1 : 0;
         }
         if (boundaries.back() != codepoints.size()) boundaries.push_back(codepoints.size());
     }
@@ -1691,18 +4267,86 @@ struct GraphemeMap {
     }
 };
 
+/**
+ * @brief 统计库内分段规则识别的字素数。
+ * @param text 有效 UTF-8 输入，规模须能用 int 表示码点和字素数量。
+ * @return 用户编辑单元数；空串为 0。
+ * @note 采用库内字素分段规则，覆盖常见组合字符、emoji ZWJ 与旗帜等；不承诺完整 Unicode 标准覆盖或双向文字视觉顺序。每次调用构建临时映射，避免在逐字符热循环中反复调用。
+ */
 inline int utf8_grapheme_count(const std::string& text) { return GraphemeMap(text).count(); }
+/**
+ * @brief 将字素下标转换为 UTF-8 字节偏移。
+ * @param text 有效 UTF-8 输入。
+ * @param unit 零基字素位置；钳制到 0..字素总数。
+ * @return 对应字素之前的字节偏移；末尾位置为 text.size()。
+ * @note 采用库内字素分段规则，覆盖常见组合字符、emoji ZWJ 与旗帜等；不承诺完整 Unicode 标准覆盖或双向文字视觉顺序。每次调用构建临时映射，避免在逐字符热循环中反复调用。
+ */
 inline size_t utf8_grapheme_byte_offset(const std::string& text, int unit) {
     return GraphemeMap(text).byte_offset(unit);
 }
+inline int local_grapheme_boundary(const std::string& text, int cp, int direction, bool round_up = false) {
+    // Newlines are mandatory grapheme boundaries. Build only the containing line,
+    // retaining the preceding CR/LF so previous/next at line boundaries stay exact.
+    size_t at = 0;
+    int actual = 0;
+    while (at < text.size() && actual < cp) {
+        uint32_t value;
+        at += size_t(utf8_decode_n(text.data() + at, text.size() - at, &value));
+        ++actual;
+    }
+    if (direction > 0 && cp < 0)
+        return 0;
+    if (direction < 0 && cp > actual)
+        return actual;
+    size_t first = at ? text.rfind('\n', at - 1) : std::string::npos;
+    if (first == std::string::npos)
+        first = 0;
+    else if (first && text[first - 1] == '\r')
+        --first;
+    size_t last = text.find('\n', at);
+    if (last == std::string::npos)
+        last = text.size();
+    else
+        ++last;
+    const std::string local = text.substr(first, last - first);
+    const int relative = utf8_count(local.substr(0, at - first));
+    const int base = actual - relative;
+    const GraphemeMap map(local);
+    return base + (direction < 0   ? map.previous_codepoint(relative)
+                   : direction > 0 ? map.next_codepoint(relative)
+                                   : map.snap_codepoint(relative, round_up));
+}
+
+/**
+ * @brief 把码点位置吸附到字素边界。
+ * @param text 有效 UTF-8 输入。
+ * @param cp 码点位置，非字节偏移；先钳制到文本范围。
+ * @param round_up 默认 false 向前取边界；true 向后取边界，已在边界上则不变。
+ * @return 吸附后的码点位置。
+ * @note 采用库内字素分段规则，覆盖常见组合字符、emoji ZWJ 与旗帜等；不承诺完整 Unicode 标准覆盖或双向文字视觉顺序。每次调用构建临时映射，避免在逐字符热循环中反复调用。
+ */
 inline int utf8_snap_grapheme(const std::string& text, int cp, bool round_up = false) {
-    return GraphemeMap(text).snap_codepoint(cp, round_up);
+    return local_grapheme_boundary(text, cp, 0, round_up);
 }
+/**
+ * @brief 取得前一个字素编辑边界。
+ * @param text 有效 UTF-8 输入。
+ * @param cp 当前码点位置，非字节偏移；调用方应提供 0..码点总数。
+ * @return 边界的码点位置；已达相应文本端点时保持端点，位于字素内部时返回该方向最近的边界。
+ * @note 采用库内字素分段规则，覆盖常见组合字符、emoji ZWJ 与旗帜等；不承诺完整 Unicode 标准覆盖或双向文字视觉顺序。每次调用构建临时映射，避免在逐字符热循环中反复调用。
+ */
 inline int utf8_previous_grapheme(const std::string& text, int cp) {
-    return GraphemeMap(text).previous_codepoint(cp);
+    return local_grapheme_boundary(text, cp, -1);
 }
+/**
+ * @brief 取得后一个字素编辑边界。
+ * @param text 有效 UTF-8 输入。
+ * @param cp 当前码点位置，非字节偏移；调用方应提供 0..码点总数。
+ * @return 边界的码点位置；已达相应文本端点时保持端点，位于字素内部时返回该方向最近的边界。
+ * @note 采用库内字素分段规则，覆盖常见组合字符、emoji ZWJ 与旗帜等；不承诺完整 Unicode 标准覆盖或双向文字视觉顺序。每次调用构建临时映射，避免在逐字符热循环中反复调用。
+ */
 inline int utf8_next_grapheme(const std::string& text, int cp) {
-    return GraphemeMap(text).next_codepoint(cp);
+    return local_grapheme_boundary(text, cp, 1);
 }
 
 // -----------------------------------------------------------------------------
@@ -1721,6 +4365,7 @@ inline std::string font_family_from_file(const std::string& path) {
     std::FILE* f = std::fopen(path.c_str(), "rb");
 #endif
     if (!f) return std::string();
+    ScopeExit close_file([&] { std::fclose(f); });
     std::vector<uint8_t> buf;
     {
         std::fseek(f, 0, SEEK_END);
@@ -1732,7 +4377,6 @@ inline std::string font_family_from_file(const std::string& path) {
             if (std::fread(buf.data(), 1, size_t(n), f) != size_t(n)) buf.clear();
         }
     }
-    std::fclose(f);
     if (buf.size() < 12) return std::string();
 
     auto u16 = [&](size_t o) -> uint32_t {
@@ -1743,11 +4387,20 @@ inline std::string font_family_from_file(const std::string& path) {
                                      uint32_t(buf[o + 2]) << 8 | uint32_t(buf[o + 3]) : 0u;
     };
 
-    // 表目录：numTables 在 4；每条记录 16 字节（tag/checksum/offset/length）
-    const uint32_t num_tables = u16(4);
+    // TTC collections use the first face; its table offsets remain file-relative.
+    size_t face = 0;
+    if (u32(0) == 0x74746366u) {
+        if (buf.size() < 16 || !u32(8))
+            return {};
+        face = u32(12);
+        if (face > buf.size() - 12)
+            return {};
+    }
+    // 表目录：numTables 在 face+4；每条记录 16 字节。
+    const uint32_t num_tables = u16(face + 4);
     size_t name_off = 0, name_len = 0;
     for (uint32_t i = 0; i < num_tables && i < 64; ++i) {
-        const size_t rec = 12 + size_t(i) * 16;
+        const size_t rec = face + 12 + size_t(i) * 16;
         if (rec + 16 > buf.size()) break;
         if (buf[rec] == 'n' && buf[rec + 1] == 'a' && buf[rec + 2] == 'm' && buf[rec + 3] == 'e') {
             name_off = u32(rec + 8);
@@ -1786,11 +4439,172 @@ inline std::string font_family_from_file(const std::string& path) {
     return best_mac;
 }
 
+// Font file lookup is performed only during configuration/resource loading.
+// Keep normal text on the platform family matcher; never scan directories per frame.
+inline std::string font_path_utf8(const std::wstring& text) {
+#ifdef AINO_PLATFORM_WINDOWS
+    if (text.empty())
+        return {};
+    const int n =
+        WideCharToMultiByte(CP_UTF8, 0, text.data(), int(text.size()), nullptr, 0, nullptr, nullptr);
+    std::string out(size_t(n), '\0');
+    if (n)
+        WideCharToMultiByte(CP_UTF8, 0, text.data(), int(text.size()), out.data(), n, nullptr, nullptr);
+    return out;
+#else
+    (void)text;
+    return {};
+#endif
+}
+
+inline std::vector<std::string> font_search_directories() {
+    std::vector<std::string> dirs;
+    auto add = [&](std::string path) {
+        if (path.empty())
+            return;
+        if (path.back() != '/' && path.back() != '\\')
+            path += '/';
+        if (std::find(dirs.begin(), dirs.end(), path) == dirs.end())
+            dirs.push_back(std::move(path));
+    };
+#ifdef AINO_PLATFORM_WINDOWS
+    wchar_t windows[32768]{};
+    const UINT n = GetWindowsDirectoryW(windows, 32768);
+    if (n && n < 32768)
+        add(font_path_utf8(std::wstring(windows, n)) + "/Fonts");
+    else
+        add("C:/Windows/Fonts");
+    for (const auto* variable : {L"LOCALAPPDATA", L"APPDATA"}) {
+        wchar_t user[32768]{};
+        const DWORD count = GetEnvironmentVariableW(variable, user, 32768);
+        if (count && count < 32768)
+            add(font_path_utf8(std::wstring(user, count)) + "/Microsoft/Windows/Fonts");
+    }
+#else
+    const char* home = std::getenv("HOME");
+#ifdef AINO_PLATFORM_MACOS
+    if (home && *home)
+        add(std::string(home) + "/Library/Fonts");
+    for (const char* path : {"/Library/Fonts", "/System/Library/Fonts", "/System/Library/Fonts/Supplemental",
+                             "/Network/Library/Fonts"})
+        add(path);
+#elif defined(AINO_PLATFORM_ANDROID)
+    for (const char* path : {"/system/fonts", "/product/fonts", "/system_ext/fonts",
+                             "/vendor/fonts", "/odm/fonts", "/data/fonts/files"})
+        add(path);
+#else
+    const char* user_data = std::getenv("XDG_DATA_HOME");
+    if (user_data && *user_data)
+        add(std::string(user_data) + "/fonts");
+    else if (home && *home)
+        add(std::string(home) + "/.local/share/fonts");
+    if (home && *home)
+        add(std::string(home) + "/.fonts");
+    const char* data_dirs = std::getenv("XDG_DATA_DIRS");
+    const std::string data = data_dirs && *data_dirs ? data_dirs : "/usr/local/share:/usr/share";
+    for (size_t first = 0; first < data.size();) {
+        const size_t end = data.find(':', first);
+        const auto part = data.substr(first, end == std::string::npos ? end : end - first);
+        if (!part.empty())
+            add(part + "/fonts");
+        if (end == std::string::npos)
+            break;
+        first = end + 1;
+    }
+    // Debian/Ubuntu, Fedora/RHEL, Arch, openSUSE and common CJK font packages.
+    for (const char* root : {"/usr/share/fonts", "/usr/local/share/fonts"}) {
+        add(root);
+        for (const char* sub : {"truetype",
+                                "opentype",
+                                "TTF",
+                                "OTF",
+                                "dejavu",
+                                "liberation",
+                                "liberation2",
+                                "noto",
+                                "google-noto",
+                                "google-noto-cjk",
+                                "google-noto-sans-cjk-vf",
+                                "google-droid-sans-fonts",
+                                "truetype/dejavu",
+                                "truetype/liberation",
+                                "truetype/liberation2",
+                                "truetype/noto",
+                                "opentype/noto",
+                                "truetype/ubuntu",
+                                "truetype/wqy",
+                                "truetype/droid",
+                                "truetype/freefont",
+                                "truetype/msttcorefonts"})
+            add(std::string(root) + '/' + sub);
+    }
+    add("/usr/X11R6/lib/X11/fonts/TTF");
+#endif
+#endif
+    return dirs;
+}
+
+inline std::string resolve_font_path(const std::string& requested) {
+    if (requested.empty())
+        return {};
+    std::string expanded = requested;
+#ifdef AINO_PLATFORM_WINDOWS
+    const int units = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, requested.data(),
+                                          int(requested.size()), nullptr, 0);
+    if (units <= 0)
+        return requested;
+    std::wstring wide(size_t(units), L'\0');
+    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, requested.data(), int(requested.size()), wide.data(),
+                        units);
+    const DWORD size = ExpandEnvironmentStringsW(wide.c_str(), nullptr, 0);
+    if (size && size <= 32768) {
+        std::wstring value(size, L'\0');
+        const DWORD written = ExpandEnvironmentStringsW(wide.c_str(), value.data(), size);
+        if (written && written <= size) {
+            value.resize(written - 1);
+            expanded = font_path_utf8(value);
+        }
+    }
+#else
+    if (expanded.compare(0, 2, "~/") == 0)
+        if (const char* home = std::getenv("HOME"))
+            expanded = std::string(home) + expanded.substr(1);
+#endif
+    auto exists = [](const std::string& path) {
+#ifdef AINO_PLATFORM_WINDOWS
+        const int n =
+            MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.data(), int(path.size()), nullptr, 0);
+        if (n <= 0)
+            return false;
+        std::wstring wide(size_t(n), L'\0');
+        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.data(), int(path.size()), wide.data(), n);
+        const DWORD attributes = GetFileAttributesW(wide.c_str());
+        return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+#else
+        std::FILE* file = std::fopen(path.c_str(), "rb");
+        if (!file)
+            return false;
+        std::fclose(file);
+        return true;
+#endif
+    };
+    if (exists(expanded))
+        return expanded;
+    // Explicit paths must not silently resolve to a different same-named font.
+    if (expanded.find_first_of("/\\:") != std::string::npos)
+        return expanded;
+    for (const auto& directory : font_search_directories())
+        if (exists(directory + expanded))
+            return directory + expanded;
+    return expanded;
+}
+
 // =============================================================================
 //  8.2  像素画布 + CPU 光栅化
-//     内存布局：4 字节/像素。Windows / Linux 是 BGRA，macOS 是 RGBA。
+//     内存布局：4 字节/像素。Windows / Linux 是 BGRA，macOS 和 Android 是 RGBA
+//     （ANativeWindow 锁出来的 RGBA_8888 缓冲与 CoreText 位图同序）。
 // =============================================================================
-#ifdef AINO_PLATFORM_MACOS
+#if defined(AINO_PLATFORM_MACOS) || defined(AINO_PLATFORM_ANDROID)
 static const int CH_R = 0, CH_G = 1, CH_B = 2, CH_A = 3;
 #else
 static const int CH_B = 0, CH_G = 1, CH_R = 2, CH_A = 3;
@@ -1813,24 +4627,81 @@ inline uint32_t pack_opaque(const Color& c) {
     return v;
 }
 
+#if defined(AINO_CPU_NEON)
+inline float32x4_t neon_channels(uint32_t pixel) {
+    const uint8x8_t bytes = vreinterpret_u8_u32(vdup_n_u32(pixel));
+    return vcvtq_f32_u32(vmovl_u16(vget_low_u16(vmovl_u8(bytes))));
+}
+inline uint32_t neon_pack(float32x4_t value, bool swap_rb) {
+    const uint16x4_t words = vmovn_u32(vcvtq_u32_f32(vaddq_f32(value,vdupq_n_f32(.5f))));
+    const uint8x8_t bytes = vmovn_u16(vcombine_u16(words,words));
+    uint32_t pixel = vget_lane_u32(vreinterpret_u32_u8(bytes),0) | 0xff000000u;
+    if (swap_rb) pixel = (pixel&0xff00ff00u) | ((pixel&0xffu)<<16) | ((pixel>>16)&0xffu);
+    return pixel;
+}
+#endif
+
+struct SystemIconMask {
+    int width = 0, height = 0;
+    std::vector<uint8_t> alpha;
+};
+
+/**
+ * @brief 借用物理像素缓冲和平台绘制句柄的底层画布。
+ * @note 仅在 AINO_IMPLEMENTATION 单元可见，并以 aino::Canvas 导出；不拥有 px 或平台资源。调用方保证缓冲生命周期、尺寸、stride 和平台通道布局正确；随所属窗口在 UI 线程使用。
+ */
 struct Canvas {
+    /**
+     * @brief 可写像素缓冲的借用指针，默认 nullptr；绘制前须绑定足够的四通道存储。
+     */
     uint8_t* px = nullptr;
-    int w = 0, h = 0;
+    int w = 0 /**< @brief 画布物理像素宽度，默认 0。 */, h = 0 /**< @brief 画布物理像素高度，默认 0。 */;
+    /**
+     * @brief 相邻两行起点的字节距离，默认 0；绘制前须至少为 w*4。
+     */
     int stride = 0;                 // 字节
+    /**
+     * @brief 平台绘制上下文的借用句柄，默认 nullptr；具体类型依后端而定，不得自行释放。
+     */
     void*  platform_dc = nullptr;   // Windows: HDC; macOS: CGContextRef; X11: Display*
+    /**
+     * @brief X11 GC 的借用句柄，默认 nullptr；其他平台不使用。
+     */
     void*  platform_gc = nullptr;   // X11: GC
 
     // 裁剪区（物理像素）。clipped=false 时是整块画布。
+    /**
+     * @brief 是否启用物理像素裁剪，默认 false 表示整个画布。
+     */
     bool clipped = false;
-    int clip_x0 = 0, clip_y0 = 0, clip_x1 = 0, clip_y1 = 0;
+    int clip_x0 = 0 /**< @brief 含左边界，默认 0。 */, clip_y0 = 0 /**< @brief 含上边界，默认 0。 */, clip_x1 = 0 /**< @brief 不含右边界，默认 0。 */, clip_y1 = 0 /**< @brief 不含下边界，默认 0。 */;
 
+    /**
+     * @brief 替换当前物理像素裁剪范围。
+     * @param x0 含左边界。
+     * @param y0 含上边界。
+     * @param x1 不含右边界。
+     * @param y1 不含下边界。
+     * @note 边界分别钳制到画布内；不是裁剪栈，也不与旧范围求交。
+     */
     inline void set_clip(int x0, int y0, int x1, int y1) {
         clipped = true;
         clip_x0 = clampi(x0, 0, w); clip_y0 = clampi(y0, 0, h);
         clip_x1 = clampi(x1, 0, w); clip_y1 = clampi(y1, 0, h);
     }
+    /**
+     * @brief 关闭当前裁剪，恢复整块画布范围。
+     */
     inline void clear_clip() { clipped = false; }
 
+    /**
+     * @brief 在边界与裁剪范围内混合一个物理像素。
+     * @param x 物理像素列。
+     * @param y 物理像素行。
+     * @param c 非预乘源色。
+     * @param coverage 覆盖率，应为 0..1。
+     * @note 目标 alpha 始终写为 255；画布须已绑定有效缓冲。
+     */
     inline void blend(int x, int y, const Color& c, float coverage) {
         if (x < 0 || y < 0 || x >= w || y >= h) return;
         if (clipped && (x < clip_x0 || x >= clip_x1 || y < clip_y0 || y >= clip_y1)) return;
@@ -1849,6 +4720,14 @@ struct Canvas {
     }
 
     // 不透明色整行快填（尊重裁剪区）。常用于圆角矩形的实心内区。
+    /**
+     * @brief 以不透明 RGB 快速填充一行片段。
+     * @param y 物理像素行。
+     * @param x0 含起始列。
+     * @param x1 不含结束列；不大于 x0 时不绘制。
+     * @param c 非预乘源色。
+     * @note 忽略源色 alpha；自动裁到画布和当前裁剪范围。
+     */
     inline void fill_row_fast(int y, int x0, int x1, const Color& c) {
         if (y < 0 || y >= h) return;
         if (clipped) {
@@ -1881,6 +4760,15 @@ struct Canvas {
     //
     // 用 0..256 的定点 alpha（而不是 0..255）是为了让"全覆盖"能整除干净：
     // 反色分量乘 (256-sa)，结果右移 8 位正好还原，不需要再判一次 sa==255。
+    /**
+     * @brief 混合整行片段，减少逐像素边界检查。
+     * @param y 物理像素行。
+     * @param x0 含起始列。
+     * @param x1 不含结束列；不大于 x0 时不绘制。
+     * @param c 非预乘源色。
+     * @param coverage 统一覆盖率，默认 1；应为 0..1。
+     * @note 自动裁到画布和当前裁剪范围，目标 alpha 为 255。
+     */
     inline void blend_row(int y, int x0, int x1, const Color& c, float coverage = 1.0f) {
         if (y < 0 || y >= h) return;
         if (clipped) {
@@ -1897,7 +4785,47 @@ struct Canvas {
         const int inv = 256 - sa;
         const int sr = int(c.r) * sa, sg = int(c.g) * sa, sb = int(c.b) * sa;
         uint8_t* p = px + size_t(y) * size_t(stride) + size_t(x0) * 4u;
-        for (int i = x1 - x0; i > 0; --i, p += 4) {
+        int remaining = x1 - x0;
+#if defined(AINO_CPU_NEON)
+        // ARM64 counterpart of the SSE2 constant-alpha row kernel.
+        for (; remaining >= 16; remaining -= 16, p += 64) {
+            uint8x16x4_t rgba = vld4q_u8(p);
+            const int channels[] = {CH_R,CH_G,CH_B};
+            const int colors[] = {sr,sg,sb};
+            for (int c = 0; c < 3; ++c) {
+                const uint8x16_t old = rgba.val[channels[c]];
+                const uint16x8_t low = vaddq_u16(vmulq_n_u16(vmovl_u8(vget_low_u8(old)),uint16_t(inv)),vdupq_n_u16(uint16_t(colors[c]+128)));
+                const uint16x8_t high = vaddq_u16(vmulq_n_u16(vmovl_u8(vget_high_u8(old)),uint16_t(inv)),vdupq_n_u16(uint16_t(colors[c]+128)));
+                rgba.val[channels[c]] = vcombine_u8(vshrn_n_u16(low,8),vshrn_n_u16(high,8));
+            }
+            rgba.val[CH_A] = vdupq_n_u8(255);
+            vst4q_u8(p,rgba);
+        }
+#endif
+#if defined(AINO_CPU_SSE2)
+        // 四像素一组；16 位乘加与下方标量公式逐位一致，避免降低渐变精度。
+        uint16_t bias[8];
+        for (int i = 0; i < 8; i += 4) {
+            bias[i + CH_R] = uint16_t(sr + 128);
+            bias[i + CH_G] = uint16_t(sg + 128);
+            bias[i + CH_B] = uint16_t(sb + 128);
+            bias[i + CH_A] = 128;
+        }
+        const __m128i zero = _mm_setzero_si128();
+        const __m128i factor = _mm_set1_epi16(short(inv));
+        const __m128i add = _mm_loadu_si128(reinterpret_cast<const __m128i*>(bias));
+        const __m128i alpha = _mm_set1_epi32(int(0xff000000u));
+        for (; remaining >= 4; remaining -= 4, p += 16) {
+            const __m128i src = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
+            const __m128i lo = _mm_srli_epi16(_mm_add_epi16(
+                _mm_mullo_epi16(_mm_unpacklo_epi8(src, zero), factor), add), 8);
+            const __m128i hi = _mm_srli_epi16(_mm_add_epi16(
+                _mm_mullo_epi16(_mm_unpackhi_epi8(src, zero), factor), add), 8);
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(p),
+                _mm_or_si128(_mm_packus_epi16(lo, hi), alpha));
+        }
+#endif
+        for (int i = remaining; i > 0; --i, p += 4) {
             p[CH_R] = uint8_t((sr + p[CH_R] * inv + 128) >> 8);
             p[CH_G] = uint8_t((sg + p[CH_G] * inv + 128) >> 8);
             p[CH_B] = uint8_t((sb + p[CH_B] * inv + 128) >> 8);
@@ -1905,8 +4833,89 @@ struct Canvas {
         }
     }
 
+    // Source is RGBA8; the caller has already clipped the row.
+    inline void blend_rgba_row(int y, int x0, int x1, const uint8_t* source) {
+        uint8_t* dst = px + size_t(y) * size_t(stride) + size_t(x0) * 4u;
+        int count = x1 - x0;
+#if defined(AINO_CPU_NEON)
+        for (; count >= 4; count -= 4, source += 16, dst += 16) {
+            const uint8x16_t src = vld1q_u8(source);
+            const uint32x4_t alphas = vshrq_n_u32(vreinterpretq_u32_u8(src),24);
+            if (vmaxvq_u32(alphas) == 0) continue;
+            if (vminvq_u32(alphas) == 255 && CH_R == 0) { vst1q_u8(dst,src); continue; }
+            for (int i = 0; i < 4; ++i) {
+                const auto* s = source+i*4; auto* d = dst+i*4;
+                if (!s[3]) continue;
+                uint32_t packed, old;
+                std::memcpy(&packed,s,4); std::memcpy(&old,d,4);
+                const float alpha = float(s[3])*(1.f/255.f);
+                float32x4_t color = neon_channels(packed);
+                if (CH_R == 2) color = vsetq_lane_f32(float(s[2]),vsetq_lane_f32(float(s[0]),color,2),0);
+                const float32x4_t value = vaddq_f32(vmulq_n_f32(color,alpha),vmulq_n_f32(neon_channels(old),1.f-alpha));
+                const uint32_t result = neon_pack(value,false);
+                std::memcpy(d,&result,4);
+            }
+        }
+#endif
+#if defined(AINO_CPU_SSE2)
+        const __m128i zero = _mm_setzero_si128();
+        const __m128i mask = _mm_set1_epi32(int(0xff000000u));
+        for (; count >= 4; count -= 4, source += 16, dst += 16) {
+            __m128i src = _mm_loadu_si128(reinterpret_cast<const __m128i*>(source));
+            const __m128i old = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst));
+            const __m128i transparent = _mm_cmpeq_epi32(_mm_and_si128(src, mask), zero);
+            if (_mm_movemask_epi8(transparent) == 0xffff) continue;
+            const bool opaque = _mm_movemask_epi8(_mm_cmpeq_epi32(_mm_and_si128(src, mask), mask)) == 0xffff;
+            if (CH_R == 2) {
+                src = _mm_or_si128(_mm_and_si128(src, _mm_set1_epi32(int(0xff00ff00u))),
+                    _mm_or_si128(_mm_slli_epi32(_mm_and_si128(src, _mm_set1_epi32(0xff)), 16),
+                                 _mm_and_si128(_mm_srli_epi32(src, 16), _mm_set1_epi32(0xff))));
+            }
+            if (opaque) {
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(dst), src);
+                continue;
+            }
+            auto blend4 = [](__m128i s, __m128i d) {
+                const __m128 color = _mm_cvtepi32_ps(s);
+                const __m128 alpha = _mm_mul_ps(_mm_shuffle_ps(color, color, _MM_SHUFFLE(3, 3, 3, 3)),
+                                               _mm_set1_ps(1.f / 255.f));
+                const __m128 inverse = _mm_sub_ps(_mm_set1_ps(1.f), alpha);
+                return _mm_cvttps_epi32(_mm_add_ps(_mm_add_ps(_mm_mul_ps(color, alpha),
+                    _mm_mul_ps(_mm_cvtepi32_ps(d), inverse)), _mm_set1_ps(.5f)));
+            };
+            const __m128i sl = _mm_unpacklo_epi8(src, zero), sh = _mm_unpackhi_epi8(src, zero);
+            const __m128i dl = _mm_unpacklo_epi8(old, zero), dh = _mm_unpackhi_epi8(old, zero);
+            const __m128i lo = _mm_packs_epi32(
+                blend4(_mm_unpacklo_epi16(sl, zero), _mm_unpacklo_epi16(dl, zero)),
+                blend4(_mm_unpackhi_epi16(sl, zero), _mm_unpackhi_epi16(dl, zero)));
+            const __m128i hi = _mm_packs_epi32(
+                blend4(_mm_unpacklo_epi16(sh, zero), _mm_unpacklo_epi16(dh, zero)),
+                blend4(_mm_unpackhi_epi16(sh, zero), _mm_unpackhi_epi16(dh, zero)));
+            const __m128i result = _mm_or_si128(_mm_packus_epi16(lo, hi), mask);
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(dst),
+                _mm_or_si128(_mm_and_si128(transparent, old), _mm_andnot_si128(transparent, result)));
+        }
+#endif
+        for (; count > 0; --count, source += 4, dst += 4) {
+            if (source[3] == 0) continue;
+            const float a = float(source[3]) * (1.f / 255.f), inv = 1.f - a;
+            dst[CH_R] = uint8_t(source[0] * a + dst[CH_R] * inv + .5f);
+            dst[CH_G] = uint8_t(source[1] * a + dst[CH_G] * inv + .5f);
+            dst[CH_B] = uint8_t(source[2] * a + dst[CH_B] * inv + .5f);
+            dst[CH_A] = 255;
+        }
+    }
+
     // 覆盖率恒为 1 的整行填充。只有不透明色才能走 memcpy 式的快填 ——
     // 半透明色覆盖率 1 也还是"混合"，必须逐像素 blend，否则会把颜色写实。
+    /**
+     * @brief 按源色 alpha 填充完整覆盖率的行片段。
+     * @param y 物理像素行。
+     * @param x0 含起始列。
+     * @param x1 不含结束列；不大于 x0 时不绘制。
+     * @param c 非预乘源色。
+     * @note 不透明色走快速填充；半透明色混合。自动处理画布边界和裁剪。
+     */
     inline void fill_row_opaque(int y, int x0, int x1, const Color& c) {
         if (c.a == 255) { fill_row_fast(y, x0, x1, c); return; }
         blend_row(y, x0, x1, c, 1.0f);
@@ -1918,6 +4927,15 @@ struct Canvas {
     // 走 blend() 的话每个像素都要重判边界与裁剪区 —— 一个 24×24 图标 576 次判断，
     // 一块弹窗投影几十万次。这里由调用方保证 [x0,x1) 已经裁到画布与裁剪区内，
     // 循环里只剩混合本身；算式与 blend() 逐项一致，输出逐像素相同。
+    /**
+     * @brief 按 8 位覆盖率掩膜合成一行。
+     * @param y 物理像素行。
+     * @param x0 含起始列。
+     * @param x1 不含结束列；不大于 x0 时不绘制。
+     * @param c 非预乘源色。
+     * @param a 借用的连续掩膜，至少 x1-x0 项；0 全透明，255 全覆盖。
+     * @note 快速路径不检查边界或裁剪，调用方须先将整段限制在画布与当前裁剪内；掩膜起点对应 x0。
+     */
     inline void blend_mask_row8(int y, int x0, int x1, const Color& c, const uint8_t* a) {
         if (x1 <= x0) return;
         uint8_t* p = px + size_t(y) * size_t(stride) + size_t(x0) * 4u;
@@ -1935,6 +4953,15 @@ struct Canvas {
             p[CH_A] = 255;
         }
     }
+    /**
+     * @brief 按 16 位覆盖率掩膜合成一行。
+     * @param y 物理像素行。
+     * @param x0 含起始列。
+     * @param x1 不含结束列；不大于 x0 时不绘制。
+     * @param c 非预乘源色。
+     * @param a 借用的连续掩膜，至少 x1-x0 项；0 全透明，65535 全覆盖。
+     * @note 快速路径不检查边界或裁剪，调用方须先将整段限制在画布与当前裁剪内；掩膜起点对应 x0。
+     */
     inline void blend_mask_row16(int y, int x0, int x1, const Color& c, const uint16_t* a) {
         if (x1 <= x0) return;
         uint8_t* p = px + size_t(y) * size_t(stride) + size_t(x0) * 4u;
@@ -1951,6 +4978,11 @@ struct Canvas {
         }
     }
 
+    /**
+     * @brief 以不透明 RGB 覆盖整个物理画布。
+     * @param c 源色；忽略输入 alpha，目标 alpha 为 255。
+     * @note 忽略当前裁剪；未绑定缓冲或宽高非正时不写入。
+     */
     void clear(const Color& c) {
         if (w <= 0 || h <= 0 || !px) return;
         // 先铺满第 0 行的 w 个像素，其余行整块拷贝 —— 3 MB 的 memcpy 比
@@ -2026,7 +5058,7 @@ inline CornerGeo corner_geo(float R, float s) {
 }
 
 // 距顶部切边 v 处，边界离竖直切边的水平内缩量
-inline float corner_inset(float v, const CornerGeo& g) {
+inline float corner_inset_direct(float v, const CornerGeo& g) {
     if (v <= 0.0f) return g.p;
     if (v >= g.p)  return 0.0f;
     if (v <= g.v1) {
@@ -2061,6 +5093,33 @@ inline float corner_inset(float v, const CornerGeo& g) {
                   + 3.0f * mt * t * t * (g.p2x + g.d)
                   + t * t * t * 0.0f;
     return -x;
+}
+
+inline float corner_inset(float v, const CornerGeo& g) {
+    if (v <= 0.0f)
+        return g.p;
+    if (v >= g.p)
+        return 0.0f;
+    // Exact inputs/results, not a quantized LUT: preserve fractional edges.
+    struct Entry {
+        float v = 0, radius = 0, smooth = 0, result = 0;
+        bool valid = false;
+    };
+    // Windows 会为进程的每个线程保留静态 TLS 数组，即使线程从未绘图。
+    // 仅在实际进行圆角光栅化的线程上分配 40 KiB 查找表。
+    static thread_local std::vector<Entry> entries(2048);
+    uint32_t a, b, c;
+    std::memcpy(&a, &v, 4);
+    std::memcpy(&b, &g.R, 4);
+    std::memcpy(&c, &g.s, 4);
+    uint32_t hash = (a * 0x9e3779b1u) ^ (b * 0x85ebca6bu) ^ (c * 0xc2b2ae35u);
+    hash ^= hash >> 16;
+    Entry& entry = entries[hash & 2047u];
+    if (entry.valid && entry.v == v && entry.radius == g.R && entry.smooth == g.s)
+        return entry.result;
+    const float result = corner_inset_direct(v, g);
+    entry = {v, g.R, g.s, result, true};
+    return result;
 }
 
 // 预计算好的圆角矩形几何（每帧每个矩形算一次，不要放进扫描线循环）
@@ -2140,12 +5199,17 @@ inline void raster_rrect_paint(Canvas& cv, const Rect& r, const RowPaint& paint,
     int y0 = (int)std::floor(r.y), y1 = (int)std::ceil(r.bottom());
     if (y1 > cv.h) y1 = cv.h;
     if (y0 < 0) y0 = 0;
+    const int clip_x0 = cv.clipped ? std::max(0, cv.clip_x0) : 0;
+    const int clip_x1 = cv.clipped ? std::min(cv.w, cv.clip_x1) : cv.w;
+    if (cv.clipped) {
+        y0 = std::max(y0, cv.clip_y0);
+        y1 = std::min(y1, cv.clip_y1);
+    }
+    if (r.right() <= clip_x0 || r.x >= clip_x1 || clip_x1 <= clip_x0) return;
     if (y1 <= y0) return;
     // 半径按短边折半，和 rr_span 内部一致；先算好才能推出"必定被覆盖"的内区
     const RRectGeo geo = make_rrgeo(r, rad, smooth);
-
     for (int py = y0; py < y1; ++py) {
-        if (cv.clipped && (py < cv.clip_y0 || py >= cv.clip_y1)) continue;
         const Color c = paint.at(float(py));
         if (c.a == 0) continue;
         float xls[AINO_SS], xrs[AINO_SS];
@@ -2165,8 +5229,8 @@ inline void raster_rrect_paint(Canvas& cv, const Rect& r, const RowPaint& paint,
             if (sp.xr < inr) inr = sp.xr;
         }
         if (mx <= mn) continue;
-        int px0 = std::max(int(std::floor(mn)), 0);
-        int px1 = std::min(int(std::ceil(mx)), cv.w);
+        int px0 = std::max(int(std::floor(mn)), clip_x0);
+        int px1 = std::min(int(std::ceil(mx)), clip_x1);
         if (px1 <= px0) continue;
 
         // ---- 实心内区：整段覆盖率恒为 1，整行快填 ----
@@ -2199,6 +5263,42 @@ inline void raster_rrect_paint(Canvas& cv, const Rect& r, const RowPaint& paint,
     }
 }
 
+inline void raster_fill_rect(Canvas& cv, const Rect& p, const Color& c, float rad, float smooth) {
+    if (rad <= 0.35f) {
+        // 无圆角：整行快填 + 上下边界按覆盖率补
+        if (c.a == 255) {
+            int y0 = std::max(0, int(std::floor(p.y)));
+            int y1 = std::min(cv.h, int(std::ceil(p.bottom())));
+            int x0 = int(std::floor(p.x)), x1 = int(std::ceil(p.right()));
+            for (int y = y0; y < y1; ++y) {
+                float cov_y = clampf(std::min(float(y + 1), p.bottom()) - std::max(float(y), p.y), 0.0f, 1.0f);
+                if (cov_y >= 0.999f) {
+                    cv.fill_row_fast(y, x0, x1, c);
+                    // 只有首尾像素可能与矩形边界相交。
+                    if (x0 < p.x || x0 + 1 > p.right()) {
+                        float cov = clampf(std::min(float(x0 + 1), p.right()) - std::max(float(x0), p.x), 0.0f, 1.0f);
+                        cv.blend(x0, y, c, cov);
+                    }
+                    const int last = x1 - 1;
+                    if (last > x0 && (last < p.x || last + 1 > p.right())) {
+                        float cov = clampf(std::min(float(last + 1), p.right()) - std::max(float(last), p.x), 0.0f, 1.0f);
+                        cv.blend(last, y, c, cov);
+                    }
+                } else {
+                    for (int x = x0; x < x1; ++x) {
+                        float cov_x = clampf(std::min(float(x + 1), p.right()) - std::max(float(x), p.x), 0.0f, 1.0f);
+                        if (cov_x > 0.0f) cv.blend(x, y, c, cov_x * cov_y);
+                    }
+                }
+            }
+        } else {
+            raster_rrect(cv, p, c, 0.0f);
+        }
+        return;
+    }
+    raster_rrect(cv, p, c, rad, smooth);
+}
+
 // 描边：outer 覆盖 - inner 覆盖
 // 同样有"恒 1 区"快路径：左右两条竖边里，coverage 恒为 1（外框整覆盖、内框不沾边），
 // 一整条 1px 边框按逐像素 4 倍子采样跑会非常贵 —— 大面板的边框就是靠这条吃掉的。
@@ -2214,14 +5314,18 @@ inline void raster_rrect_stroke(Canvas& cv, const Rect& r, const Color& c, float
     int y0 = (int)std::floor(r.y), y1 = (int)std::ceil(r.bottom());
     if (y1 > cv.h) y1 = cv.h;
     if (y0 < 0) y0 = 0;
+    if (cv.clipped) { y0 = std::max(y0, cv.clip_y0); y1 = std::min(y1, cv.clip_y1); }
+    const int clip_x0 = cv.clipped ? std::max(0, cv.clip_x0) : 0;
+    const int clip_x1 = cv.clipped ? std::min(cv.w, cv.clip_x1) : cv.w;
+    if (r.right() <= clip_x0 || r.x >= clip_x1 || clip_x1 <= clip_x0) return;
     if (y1 <= y0) return;
 
     for (int py = y0; py < y1; ++py) {
-        if (cv.clipped && (py < cv.clip_y0 || py >= cv.clip_y1)) continue;
         float ol[AINO_SS], orr[AINO_SS], il[AINO_SS], irr[AINO_SS];
         float mn = 1e9f, mx = -1e9f;
         bool outer_all = true;          // 4 条子采样线都落在外框内
         bool inner_all = has_inner;     // 4 条子采样线都落在内框内
+        int outer_samples = 0, inner_samples = 0;
         float oin_l = -1e9f, oin_r = 1e9f;   // 外框：4 线都覆盖到的区间
         float iin_l = -1e9f, iin_r = 1e9f;   // 内框：4 线都覆盖到的区间
         float inl_min = 1e9f, inr_max = -1e9f;   // 内框有效样本的 min 左 / max 右
@@ -2234,6 +5338,7 @@ inline void raster_rrect_stroke(Canvas& cv, const Rect& r, const Color& c, float
             if (so.xl < mn) mn = so.xl;
             if (so.xr > mx) mx = so.xr;
             if (ok) {
+                ++outer_samples;
                 if (so.xl > oin_l) oin_l = so.xl;
                 if (so.xr < oin_r) oin_r = so.xr;
             }
@@ -2242,6 +5347,7 @@ inline void raster_rrect_stroke(Canvas& cv, const Rect& r, const Color& c, float
             il[s] = si.xl; irr[s] = si.xr;
             if (!iok) { inner_all = false; }
             else {
+                ++inner_samples;
                 if (si.xl < inl_min) inl_min = si.xl;
                 if (si.xr > inr_max) inr_max = si.xr;
                 if (si.xl > iin_l) iin_l = si.xl;
@@ -2249,8 +5355,8 @@ inline void raster_rrect_stroke(Canvas& cv, const Rect& r, const Color& c, float
             }
         }
         if (mx <= mn) continue;
-        int px0 = std::max(int(std::floor(mn)), 0);
-        int px1 = std::min(int(std::ceil(mx)), cv.w);
+        int px0 = std::max(int(std::floor(mn)), clip_x0);
+        int px1 = std::min(int(std::ceil(mx)), clip_x1);
         if (px1 <= px0) continue;
 
         // 恒覆盖（cov==1）的整段：[s0a,s1a) 左竖边、[s0b,s1b) 右竖边。
@@ -2281,6 +5387,14 @@ inline void raster_rrect_stroke(Canvas& cv, const Rect& r, const Color& c, float
         if (outer_all && inner_all) {
             z0 = std::max(px0, std::max(int(std::ceil(oin_l)), int(std::ceil(iin_l))));
             z1 = std::min(px1, std::min(int(std::floor(oin_r)), int(std::floor(iin_r))));
+        }
+
+        // 上下边的部分覆盖行：同时位于所有有效横跨区间内部的像素覆盖率相同。
+        if (outer_samples && (!outer_all || (inner_samples && !inner_all))) {
+            z0 = std::max(px0, int(std::ceil(std::max(oin_l, iin_l))));
+            z1 = std::min(px1, int(std::floor(std::min(oin_r, iin_r))));
+            if (z1 > z0 && outer_samples > inner_samples)
+                cv.blend_row(py, z0, z1, c, float(outer_samples - inner_samples) / AINO_SS);
         }
 
         // 剩下的（左右 1~2 px 边缘 + 圆角带）才走 4 倍子采样；单次线性扫描，不重复混合
@@ -2320,13 +5434,16 @@ inline void raster_poly(Canvas& cv, const std::vector<Vec2>& pts, const Color& c
         ymin = std::min(ymin, pts[i].y);
         ymax = std::max(ymax, pts[i].y);
     }
-    const int y0 = std::max(0, int(std::floor(ymin)));
-    const int y1 = std::min(cv.h, int(std::ceil(ymax)) + 1);
+    const int y0 = std::max(cv.clipped ? std::max(0, cv.clip_y0) : 0, int(std::floor(ymin)));
+    const int y1 = std::min(cv.clipped ? std::min(cv.h, cv.clip_y1) : cv.h, int(std::ceil(ymax)) + 1);
     if (y1 <= y0) return;
 
-    std::vector<float> xs;            // 本子采样行的交点
-    std::vector<Vec2>  spans;         // 配对后的实心段 (x=xl, y=xr)
-    std::vector<float> cov;           // 本扫描线的水平覆盖累加
+    // Polygon rasterization runs in the UI thread and often repeats for the
+    // same visible controls while scrolling. Keep scratch capacity between
+    // calls to avoid allocating vectors on every frame.
+    thread_local std::vector<float> xs;            // 本子采样行的交点
+    thread_local std::vector<Vec2>  spans;         // 配对后的实心段 (x=xl, y=xr)
+    thread_local std::vector<float> cov;           // 本扫描线的水平覆盖累加
     for (int py = y0; py < y1; ++py) {
         spans.clear();
         float mn = 1e9f, mx = -1e9f;
@@ -2352,8 +5469,8 @@ inline void raster_poly(Canvas& cv, const std::vector<Vec2>& pts, const Color& c
             }
         }
         if (mx <= mn) continue;
-        const int px0 = std::max(0, int(std::floor(mn)));
-        const int px1 = std::min(cv.w, int(std::ceil(mx)));
+        const int px0 = std::max(cv.clipped ? std::max(0, cv.clip_x0) : 0, int(std::floor(mn)));
+        const int px1 = std::min(cv.clipped ? std::min(cv.w, cv.clip_x1) : cv.w, int(std::ceil(mx)));
         if (px1 <= px0) continue;
 
         // 恒覆盖带：所有实心段都完整盖住 [x, x+1] 的那一段。
@@ -2426,12 +5543,26 @@ inline std::vector<Vec2> star_points(float cx, float cy, int spikes, float r_out
 inline void raster_circle(Canvas& cv, float cx, float cy, float radius, const Color& c) {
     int y0 = std::max(0, int(std::floor(cy - radius - 1)));
     int y1 = std::min(cv.h, int(std::ceil(cy + radius + 1)));
+    if (cv.clipped) { y0 = std::max(y0, cv.clip_y0); y1 = std::min(y1, cv.clip_y1); }
     for (int y = y0; y < y1; ++y) {
         float dy = (float(y) + 0.5f) - cy;
         float half = std::sqrt(std::max(0.0f, radius * radius - dy * dy));
         int x0 = std::max(0, int(std::floor(cx - half - 1)));
         int x1 = std::min(cv.w, int(std::ceil(cx + half + 1)));
+        if (cv.clipped) { x0 = std::max(x0, cv.clip_x0); x1 = std::min(x1, cv.clip_x1); }
+        if (x1 <= x0) continue;
+        int solid0 = x0, solid1 = x0;
+        if (c.a == 255 && radius > 0.5f && std::fabs(dy) <= radius - 0.5f) {
+            // Exact full-coverage interior; preserve the original distance
+            // calculation for every edge pixel and translucent circle.
+            const float inner = radius - 0.5f;
+            const float span = std::sqrt(std::max(0.0f, inner * inner - dy * dy));
+            solid0 = std::max(x0, int(std::ceil(cx - span - 0.5f)));
+            solid1 = std::min(x1, int(std::floor(cx + span - 0.5f)) + 1);
+            if (solid1 > solid0) cv.fill_row_fast(y, solid0, solid1, c);
+        }
         for (int x = x0; x < x1; ++x) {
+            if (solid1 > solid0 && x >= solid0 && x < solid1) { x = solid1 - 1; continue; }
             float dx = (float(x) + 0.5f) - cx;
             float d = std::sqrt(dx * dx + dy * dy);
             float cov = clampf(radius + 0.5f - d, 0.0f, 1.0f);
@@ -2602,7 +5733,7 @@ inline const RingLut& ring_lut() { static const RingLut t; return t; }
 //   a_min    最暗处的 alpha 比例。给 0 会让环在那一段彻底消失（看起来像缺口），
 //            所以默认留一点底，环始终是完整的一圈。
 inline void raster_ring_tail(Canvas& cv, float cx, float cy, float radius, float width,
-                             const Color& c, float a_phase, float a_min) {
+                             const Color& c, float a_phase, float a_min, int origin_y = 0) {
     if (c.a == 0 || radius <= 0.0f) return;
     const float hw    = std::max(width, 0.5f) * 0.5f;
     const float reach = radius + hw + 1.0f;
@@ -2643,7 +5774,7 @@ inline void raster_ring_tail(Canvas& cv, float cx, float cy, float radius, float
             const float a01 = cs * cs;                       // 压一下，让亮区更集中
             const float af  = a_min + (1.0f - a_min) * a01;
 
-            const int dith = bayer[((y & 3) << 2) | (x & 3)];
+            const int dith = bayer[(((y + origin_y) & 3) << 2) | (x & 3)];
             Color cc = c;
             cc.a = uint8_t(clampf(af * float(c.a) + (float(dith) * 0.0625f - 0.5f), 0.0f, 255.0f));
             cv.blend(x, y, cc, cov);
@@ -2659,10 +5790,31 @@ inline void raster_line(Canvas& cv, float x0, float y0, float x1, float y1, cons
     int bx1 = std::min(cv.w, int(std::ceil(std::max(x0, x1) + ex)));
     int by0 = std::max(0, int(std::floor(std::min(y0, y1) - ex)));
     int by1 = std::min(cv.h, int(std::ceil(std::max(y0, y1) + ex)));
+    if (cv.clipped) {
+        bx0 = std::max(bx0, cv.clip_x0);
+        bx1 = std::min(bx1, cv.clip_x1);
+        by0 = std::max(by0, cv.clip_y0);
+        by1 = std::min(by1, cv.clip_y1);
+    }
+    if (bx0 >= bx1 || by0 >= by1)
+        return;
     float dx = x1 - x0, dy = y1 - y0;
     float len2 = dx * dx + dy * dy;
+    const bool narrow_scan = std::fabs(dy) > 0.0001f;
+    const float row_span = narrow_scan ? ex * (1.0f + std::fabs(dx / dy)) + 1.5f : 0;
     for (int y = by0; y < by1; ++y) {
-        for (int x = bx0; x < bx1; ++x) {
+        // 长斜线的外接矩形可能覆盖整个窗口，但每条扫描线真正接近线段的
+        // 横向范围只有几像素。先求该行在线段上的中心和保守半宽，再进入
+        // 距离场；水平线仍退化为完整横向扫描，视觉和 AA 公式不变。
+        int row_x0 = bx0, row_x1 = bx1;
+        if (narrow_scan) {
+            const float pyc = float(y) + 0.5f;
+            const float t = clampf((pyc - y0) / dy, 0.0f, 1.0f);
+            const float cx = x0 + dx * t;
+            row_x0 = int(std::floor(clampf(cx - row_span, float(bx0), float(bx1))));
+            row_x1 = int(std::ceil(clampf(cx + row_span, float(bx0), float(bx1))));
+        }
+        for (int x = row_x0; x < row_x1; ++x) {
             float pxc = float(x) + 0.5f, pyc = float(y) + 0.5f;
             float t = len2 > 0.0001f ? clampf(((pxc - x0) * dx + (pyc - y0) * dy) / len2, 0.0f, 1.0f) : 0.0f;
             float qx = x0 + dx * t, qy = y0 + dy * t;
@@ -2710,11 +5862,14 @@ inline void raster_rrect_inner(Canvas& cv, const Rect& r, float rad, float blur,
                 if (a > 0.002f) cv.blend(px, py, c, a);
             }
         };
-        if (skip_middle) {
-            draw_range(x0, middle0);
-            draw_range(middle1, x1);
-        } else {
-            draw_range(x0, x1);
+        draw_range(x0, middle0);
+        draw_range(middle1, x1);
+        if (!skip_middle && middle1 > middle0) {
+            // 圆角之间，离左右边的距离均不小于 blur。整段只受同一条水平边影响。
+            const float d = std::min(sample_y - r.y, r.bottom() - sample_y);
+            const float t = clampf(1.0f - std::max(d, 0.0f) / blur, 0.0f, 1.0f);
+            const float a = t * t * clampf(d + 1.0f, 0.0f, 1.0f);
+            if (a > .002f) cv.blend_row(py, middle0, middle1, c, a);
         }
     }
 }
@@ -3003,6 +6158,8 @@ inline void blur_backdrop(Canvas& cv, const Rect& p, float rad, float blur) {
     const int step = 256 / S;                   // 输出 1px 在缩小图上的步进
     const int channels[3] = {CH_R, CH_G, CH_B};
     const float frad = rad;
+    thread_local std::vector<uint16_t> vertical_mix;
+    vertical_mix.resize(size_t(bw)*3u);
     for (int y = ry0; y < ry1; ++y) {
         if (cv.clipped && (y < cv.clip_y0 || y >= cv.clip_y1)) continue;
         uint8_t* row = cv.px + size_t(y) * size_t(cv.stride);
@@ -3014,6 +6171,11 @@ inline void blur_backdrop(Canvas& cv, const Rect& p, float rad, float blur) {
         const int y0 = fy0, y1 = clampi(fy0 + 1, 0, bh - 1);
         const uint8_t* row0 = &blur_a[size_t(y0) * size_t(bw) * 3u];
         const uint8_t* row1 = &blur_a[size_t(y1) * size_t(bw) * 3u];
+        // Factor the vertical interpolation once per low-resolution sample,
+        // rather than four full RGB taps for every output pixel. No rounding
+        // until the final >>16: identical to the original bilinear expression.
+        for (size_t i = 0; i < vertical_mix.size(); ++i)
+            vertical_mix[i] = uint16_t(int(row0[i])*(256-wy)+int(row1[i])*wy);
         const float yc = float(y) + 0.5f;
         const bool y_flat = (yc >= p.y + frad) && (yc < p.bottom() - frad);
         // 行内也要分两段：中间是一条**不带遮罩**的快路径（cov 恒 1），只有左右
@@ -3028,16 +6190,10 @@ inline void blur_backdrop(Canvas& cv, const Rect& p, float rad, float blur) {
             if (fx0 > bw - 2) { fx0 = bw - 2; wx = 256; }
             const int x0 = fx0, x1 = clampi(fx0 + 1, 0, bw - 1);
             const int iw = 256 - wx;
-            const uint8_t* s00 = row0 + size_t(x0) * 3u;
-            const uint8_t* s10 = row0 + size_t(x1) * 3u;
-            const uint8_t* s01 = row1 + size_t(x0) * 3u;
-            const uint8_t* s11 = row1 + size_t(x1) * 3u;
             uint8_t* q = row + size_t(x) * 4u;
-            const int ih = 256 - wy;
             for (int ch = 0; ch < 3; ++ch) {
-                const int top = int(s00[ch]) * iw + int(s10[ch]) * wx;
-                const int bot = int(s01[ch]) * iw + int(s11[ch]) * wx;
-                const int v = (top * ih + bot * wy) >> 16;
+                const int v = (int(vertical_mix[size_t(x0)*3u+ch])*iw
+                    +int(vertical_mix[size_t(x1)*3u+ch])*wx)>>16;
                 const int channel = channels[ch];
                 q[channel] = (cov >= 0.999f)
                             ? uint8_t(v)
@@ -3068,23 +6224,94 @@ inline void blur_backdrop(Canvas& cv, const Rect& p, float rad, float blur) {
 //    几何图形我们自绘（要抗锯齿），但文字必须交给系统 —— 只有系统字体引擎
 //    才能正确覆盖中日韩、阿拉伯文的字形与回退链，且不增加二进制体积。
 // =============================================================================
+/**
+ * @brief 平台文本测量与光栅化的抽象后端。
+ * @note 仅在 AINO_IMPLEMENTATION 单元可见，并以 aino::TextRenderer 导出；所有尺寸、位置和测量结果均为物理像素。后端须保持测量与绘制一致，在所属 UI 线程使用。
+ */
 struct TextRenderer {
+    /**
+     * @brief 允许通过基类指针销毁后端对象。
+     */
     virtual ~TextRenderer() {}
+    /**
+     * @brief 初始化字体与平台资源。
+     * @param dpi_scale 正的逻辑到物理缩放系数。
+     * @param family 比例字体家族名。
+     * @param mono 等宽字体家族名。
+     * @note 由实现决定字体回退；已初始化时通过 reconfigure() 重配。
+     */
     virtual void  init(float dpi_scale, const std::string& family, const std::string& mono) = 0;
+    /**
+     * @brief 测量比例字体文本的水平宽度。
+     * @param utf8 UTF-8 文本。
+     * @param pixel_size 正的物理字号。
+     * @param weight 字重，通常 100..900。
+     * @return 物理像素宽度。
+     */
     virtual float measure(const std::string& utf8, float pixel_size, int weight) = 0;
+    /**
+     * @brief 取得比例字体行盒顶部到基线的距离。
+     * @param pixel_size 正的物理字号。
+     * @param weight 字重，通常 100..900。
+     * @return 物理像素 ascent。
+     */
     virtual float ascent(float pixel_size, int weight) = 0;
+    /**
+     * @brief 取得包含字体行距的行高。
+     * @param pixel_size 正的物理字号。
+     * @param weight 字重，通常 100..900。
+     * @return 物理像素行高。
+     */
     virtual float line_height(float pixel_size, int weight) = 0;
     // x / y_top 已是物理像素；y_top 是行盒顶部；clip 为物理像素裁剪区（w<0 表示不裁）
+    /**
+     * @brief 绘制一行比例字体文本。
+     * @param cv 调用期间借用的目标画布。
+     * @param utf8 UTF-8 文本。
+     * @param x 行盒左边，物理像素。
+     * @param y_top 行盒顶部，物理像素。
+     * @param pixel_size 正的物理字号。
+     * @param weight 字重，通常 100..900。
+     * @param c 非预乘文字颜色。
+     * @param clip 物理裁剪矩形；w<0 表示不裁剪。
+     */
     virtual void  draw(Canvas& cv, const std::string& utf8, float x, float y_top,
                        float pixel_size, int weight, const Color& c, const Rect& clip) = 0;
     // 等宽变体：代码块靠它按列对齐。后端未实现时退化为比例字体 ——
     // 字形仍然正确，只是列不对齐，比缺字好。
+    /**
+     * @brief 测量等宽字体文本的水平宽度。
+     * @param utf8 UTF-8 文本。
+     * @param pixel_size 正的物理字号。
+     * @param weight 字重，通常 100..900。
+     * @return 物理像素宽度。
+     * @note 默认退回 measure()，不保证字列等宽；具体后端可覆写。
+     */
     virtual float measure_mono(const std::string& utf8, float pixel_size, int weight) {
         return measure(utf8, pixel_size, weight);
     }
+    /**
+     * @brief 取得等宽字体行盒顶部到基线的距离。
+     * @param pixel_size 正的物理字号。
+     * @param weight 字重，通常 100..900。
+     * @return 物理像素 ascent。
+     * @note 默认退回 ascent()。
+     */
     virtual float ascent_mono(float pixel_size, int weight) {
         return ascent(pixel_size, weight);
     }
+    /**
+     * @brief 绘制一行等宽字体文本。
+     * @param cv 调用期间借用的目标画布。
+     * @param utf8 UTF-8 文本。
+     * @param x 行盒左边，物理像素。
+     * @param y_top 行盒顶部，物理像素。
+     * @param pixel_size 正的物理字号。
+     * @param weight 字重，通常 100..900。
+     * @param c 非预乘文字颜色。
+     * @param clip 物理裁剪矩形；w<0 表示不裁剪。
+     * @note 默认退回 draw()；具体后端可覆写以使用等宽字体。
+     */
     virtual void  draw_mono(Canvas& cv, const std::string& utf8, float x, float y_top,
                             float pixel_size, int weight, const Color& c, const Rect& clip) {
         draw(cv, utf8, x, y_top, pixel_size, weight, c, clip);
@@ -3092,6 +6319,19 @@ struct TextRenderer {
     // 旋转文字：(cx, cy) 是**行盒中心**（物理像素），degrees 顺时针为正。
     // 默认实现退化成不旋转的 draw() —— 其它后端没实现旋转时至少不会缺字，
     // 只是位置会落在中心左上角那半边。GDI 后端用 lfEscapement 原生旋转。
+    /**
+     * @brief 围绕行盒中心绘制旋转文本。
+     * @param cv 调用期间借用的目标画布。
+     * @param utf8 UTF-8 文本。
+     * @param cx 行盒中心 x，物理像素。
+     * @param cy 行盒中心 y，物理像素。
+     * @param degrees 顺时针角度，单位度。
+     * @param pixel_size 正的物理字号。
+     * @param weight 字重，通常 100..900。
+     * @param c 非预乘文字颜色。
+     * @param clip 物理裁剪矩形；w<0 表示不裁剪。
+     * @note 默认忽略旋转，以中心计算左上角后调用 draw()；旋转支持由具体后端提供。
+     */
     virtual void  draw_rot(Canvas& cv, const std::string& utf8, float cx, float cy,
                            float pixel_size, int weight, const Color& c, const Rect& clip,
                            float degrees) {
@@ -3100,6 +6340,14 @@ struct TextRenderer {
         const float lh = line_height(pixel_size, weight);
         draw(cv, utf8, cx - w * 0.5f, cy - lh * 0.5f, pixel_size, weight, c, clip);
     }
+    /**
+     * @brief 生成每个码点之后的水平光标位置。
+     * @param utf8 有效 UTF-8 文本。
+     * @param size 正的物理字号。
+     * @param weight 字重，通常 100..900。
+     * @param out 覆盖写入的物理偏移数组；首项为 0，随后每个码点一项。
+     * @note 默认逐个前缀测量，长文本成本较高；返回的是码点位置，不保证每项都是字素边界，也不是完整双向文字命中测试。
+     */
     virtual void caret_positions(const std::string& utf8, float size, int weight, std::vector<float>& out) {
         out.assign(1, 0.0f);
         std::string prefix;
@@ -3110,7 +6358,17 @@ struct TextRenderer {
             out.push_back(measure(prefix, size, weight));
         }
     }
+    /**
+     * @brief 释放后端持有的平台字体与缓存资源。
+     */
     virtual void  release() = 0;
+    /**
+     * @brief 释放后以新配置重新初始化后端。
+     * @param dpi 正的逻辑到物理缩放系数。
+     * @param family 比例字体家族名。
+     * @param mono 等宽字体家族名。
+     * @note 默认依次调用 release() 和 init()；派生类可覆写以复用资源。
+     */
     virtual void reconfigure(float dpi, const std::string& family, const std::string& mono) {
         release(); init(dpi, family, mono);
     }
@@ -3574,6 +6832,8 @@ class DirectWriteTextRenderer : public GdiTextRenderer {
         std::string text;
         uint64_t format_key = 0;
         std::shared_ptr<IDWriteTextLayout> value;
+        std::list<uint64_t>::iterator recency;
+        uint64_t used = 0;
     };
     HMODULE module_ = nullptr;
     std::shared_ptr<IDWriteFactory> factory_;
@@ -3585,11 +6845,51 @@ class DirectWriteTextRenderer : public GdiTextRenderer {
     DwriteFontLoader loader_;
     bool loader_registered_ = false;
     std::string path_;
+    bool streaming_ = false;
     std::wstring family_, mono_, locale_;
     std::unordered_map<uint64_t, Format> formats_;
     std::unordered_map<uint64_t, Layout> layouts_;
+    std::list<uint64_t> layout_lru_;
     size_t layout_bytes_ = 0;
+    uint64_t layout_clock_ = 0;
+    struct PaintedText {
+        std::string text;
+        uint64_t format = 0;
+        Color color;
+        float phase_x = 0, phase_y = 0;
+        int w = 0, h = 0;
+        uint32_t background = 0;
+        uint64_t used = 0;
+        std::vector<uint8_t> pixels;
+    };
+    std::unordered_map<uint64_t, PaintedText> painted_;
+    uint64_t painted_seen_[1024]{};
+    size_t painted_bytes_ = 0;
+    uint64_t painted_clock_ = 0;
     int target_w_ = 0, target_h_ = 0;
+
+    static bool uniform_background(const Canvas& cv, int x, int y, int w, int h, uint32_t background) {
+#if defined(AINO_CPU_SSE2)
+        const __m128i expected = _mm_set1_epi32(int(background));
+#endif
+        for (int j = 0; j < h; ++j) {
+            const auto* row = cv.px + size_t(y + j) * cv.stride + size_t(x) * 4;
+            int i = 0;
+#if defined(AINO_CPU_SSE2)
+            for (; i + 4 <= w; i += 4) {
+                const __m128i pixels = _mm_loadu_si128(reinterpret_cast<const __m128i*>(row + size_t(i) * 4));
+                if (_mm_movemask_epi8(_mm_cmpeq_epi32(pixels, expected)) != 0xffff) return false;
+            }
+#endif
+            for (; i < w; ++i) {
+                uint32_t value;
+                std::memcpy(&value, row + size_t(i) * 4, 4);
+                if (value != background)
+                    return false;
+            }
+        }
+        return true;
+    }
 
     void set_fallback(IDWriteTextLayout* value) {
         IDWriteTextLayout2* advanced = nullptr;
@@ -3634,12 +6934,16 @@ class DirectWriteTextRenderer : public GdiTextRenderer {
     }
     std::shared_ptr<IDWriteTextLayout> layout(const std::string& text, float size, int weight, bool mono) {
         if (!factory_ || text.empty() || text.size() > size_t(0x7fffffff)) return {};
+        const uint64_t stamp = ++layout_clock_;
         const uint64_t fk = format_key(size, weight, mono);
         uint64_t key = 1469598103934665603ull ^ fk;
         for (uint8_t ch : text) { key ^= ch; key *= 1099511628211ull; }
         auto found = layouts_.find(key);
-        if (found != layouts_.end() && found->second.format_key == fk && found->second.text == text)
+        if (found != layouts_.end() && found->second.format_key == fk && found->second.text == text) {
+            found->second.used = stamp;
+            layout_lru_.splice(layout_lru_.end(), layout_lru_, found->second.recency);
             return found->second.value;
+        }
         const Format fmt = format(size, weight, mono);
         if (!fmt.value) return {};
         const std::wstring wide = to_wide(text);
@@ -3648,21 +6952,33 @@ class DirectWriteTextRenderer : public GdiTextRenderer {
             1000000, 1000000, &raw))) return {};
         auto value = dwrite_owned(raw);
         set_fallback(raw);
-        DWRITE_TEXT_METRICS metrics{};
-        if (FAILED(raw->GetMetrics(&metrics))) return {};
-        // overhang 相对 layout 的边界计算，收紧到实测行盒，避免百万像素布局框
-        // 掩盖末尾字形的伸出量；NO_WRAP 保证这里只收紧边界，不改变折行。
-        raw->SetMaxWidth(std::max(1.f, metrics.widthIncludingTrailingWhitespace));
-        raw->SetMaxHeight(std::max(1.f, metrics.height));
-        if (text.size() <= 4096) {
+        // 条带绘制直接使用布局裁剪框，无需为获取墨迹边界二次排版。
+        if (!streaming_) {
+            DWRITE_TEXT_METRICS metrics{};
+            if (FAILED(raw->GetMetrics(&metrics))) return {};
+            // overhang 相对 layout 的边界计算，收紧到实测行盒，避免百万像素布局框
+            // 掩盖末尾字形的伸出量；NO_WRAP 保证这里只收紧边界，不改变折行。
+            raw->SetMaxWidth(std::max(1.f, metrics.widthIncludingTrailingWhitespace));
+            raw->SetMaxHeight(std::max(1.f, metrics.height));
+        }
+        if (text.size() <= (streaming_ ? 1024u : 4096u)) {
             // 限制缓存的条目数和 UTF-8 总量；编辑中的长文不会无限保留旧 layout。
-            while (!layouts_.empty() && (layouts_.size() >= 512 || layout_bytes_ + text.size() > 128 * 1024)) {
-                auto old = layouts_.begin(); layout_bytes_ -= old->second.text.size(); layouts_.erase(old);
+            while (!layouts_.empty() && (layouts_.size() >= (streaming_ ? 12u : 512u)
+                || layout_bytes_ + text.size() > (streaming_ ? 2048u : 128u * 1024u))) {
+                auto old = layouts_.find(layout_lru_.front());
+                layout_bytes_ -= old->second.text.size();
+                layouts_.erase(old);
+                layout_lru_.pop_front();
             }
             found = layouts_.find(key);
-            if (found != layouts_.end()) { layout_bytes_ -= found->second.text.size(); layouts_.erase(found); }
+            if (found != layouts_.end()) {
+                layout_lru_.erase(found->second.recency);
+                layout_bytes_ -= found->second.text.size();
+                layouts_.erase(found);
+            }
             layout_bytes_ += text.size();
-            layouts_.emplace(key, Layout{text, fk, value});
+            layout_lru_.push_back(key);
+            layouts_.emplace(key, Layout{text, fk, value, std::prev(layout_lru_.end()), stamp});
         }
         return value;
     }
@@ -3687,33 +7003,93 @@ class DirectWriteTextRenderer : public GdiTextRenderer {
         if (!cv.px || !interop_) return false;
         auto value = layout(text, size, weight, mono);
         if (!value) return false;
-        DWRITE_TEXT_METRICS metrics{};
-        DWRITE_OVERHANG_METRICS overhang{};
-        if (FAILED(value->GetMetrics(&metrics)) || FAILED(value->GetOverhangMetrics(&overhang))) return false;
         const float radians = degrees * .0174532925199433f, cs = std::cos(radians), sn = std::sin(radians);
-        const float lx = -std::max(0.f, overhang.left) - 1, ly = -std::max(0.f, overhang.top) - 1;
-        const float rx = std::max(metrics.widthIncludingTrailingWhitespace, metrics.layoutWidth + overhang.right) + 1;
-        const float by = std::max(metrics.height, metrics.layoutHeight + overhang.bottom) + 1;
-        float left = std::numeric_limits<float>::max(), top = left, right = -left, bottom = -left;
-        for (int i = 0; i < 4; ++i) {
-            const float dx = (i & 1) ? rx : lx, dy = (i & 2) ? by : ly;
-            const float px = x + dx * cs - dy * sn, py = y + dx * sn + dy * cs;
-            left = std::min(left, px); right = std::max(right, px);
-            top = std::min(top, py); bottom = std::max(bottom, py);
+        Rect visible(0, 0, float(cv.w), float(cv.h));
+        if (!streaming_ || degrees != 0 || clip.w < 0) {
+            DWRITE_TEXT_METRICS metrics{};
+            DWRITE_OVERHANG_METRICS overhang{};
+            if (FAILED(value->GetMetrics(&metrics)) || FAILED(value->GetOverhangMetrics(&overhang))) return false;
+            const float lx = -std::max(0.f, overhang.left) - 1, ly = -std::max(0.f, overhang.top) - 1;
+            const float rx = std::max(metrics.widthIncludingTrailingWhitespace, metrics.layoutWidth + overhang.right) + 1;
+            const float by = std::max(metrics.height, metrics.layoutHeight + overhang.bottom) + 1;
+            float left = std::numeric_limits<float>::max(), top = left, right = -left, bottom = -left;
+            for (int i = 0; i < 4; ++i) {
+                const float dx = (i & 1) ? rx : lx, dy = (i & 2) ? by : ly;
+                const float px = x + dx * cs - dy * sn, py = y + dx * sn + dy * cs;
+                left = std::min(left, px); right = std::max(right, px);
+                top = std::min(top, py); bottom = std::max(bottom, py);
+            }
+            visible = Rect(left, top, right - left, bottom - top).intersect(visible);
         }
-        Rect visible = Rect(left, top, right - left, bottom - top).intersect(Rect(0, 0, float(cv.w), float(cv.h)));
         if (clip.w >= 0) visible = visible.intersect(clip);
         if (cv.clipped) visible = visible.intersect(Rect(float(cv.clip_x0), float(cv.clip_y0),
             float(cv.clip_x1 - cv.clip_x0), float(cv.clip_y1 - cv.clip_y0)));
         if (visible.empty()) return true;
         const int x0 = int(std::floor(visible.x)), y0 = int(std::floor(visible.y));
         const int x1 = int(std::ceil(visible.right())), y1 = int(std::ceil(visible.bottom()));
+        // Keep the exact DirectWrite result on a verified uniform background.
+        // This is not an alpha-mask approximation: gamma/ClearType and fractional
+        // placement remain unchanged; gradients, images and rotated text use Draw.
+        const size_t pixel_bytes = size_t(x1 - x0) * size_t(y1 - y0) * 4;
+        uint32_t background = 0;
+        uint64_t paint_key = 1469598103934665603ull;
+        const uint64_t fk = format_key(size, weight, mono);
+        const float phase_x = x - x0, phase_y = y - y0;
+        // Both caches retain the current working set as a long list scrolls.
+        // Repeated-paint admission below avoids caching one-off text.
+        const bool cacheable =
+            !streaming_ && degrees == 0 && text.size() <= 4096 && pixel_bytes <= (64u << 10);
+        bool retain_paint = false;
+        auto hash = [](uint64_t seed, const void* data, size_t bytes) {
+            const auto* p = static_cast<const uint8_t*>(data);
+            for (size_t i = 0; i < bytes; ++i) {
+                seed ^= p[i];
+                seed *= 1099511628211ull;
+            }
+            return seed;
+        };
+        uint64_t paint_identity = hash(1469598103934665603ull, text.data(), text.size());
+        paint_identity = hash(paint_identity, &fk, sizeof(fk));
+        paint_identity = hash(paint_identity, &phase_x, sizeof(phase_x));
+        paint_identity = hash(paint_identity, &phase_y, sizeof(phase_y));
+        const int paint_w = x1 - x0, paint_h = y1 - y0;
+        paint_identity = hash(paint_identity, &paint_w, sizeof(paint_w));
+        paint_identity = hash(paint_identity, &paint_h, sizeof(paint_h));
+        const uint8_t paint_rgba[]{color.r, color.g, color.b, color.a};
+        paint_identity = hash(paint_identity, paint_rgba, sizeof(paint_rgba));
+        const size_t paint_slot = (paint_identity ^ (paint_identity >> 32)) & 1023u;
+        if (cacheable) {
+            std::memcpy(&background, cv.px + size_t(y0) * cv.stride + size_t(x0) * 4, 4);
+            paint_key = hash(paint_identity, &background, sizeof(background));
+            auto hit = painted_.find(paint_key);
+            if (hit != painted_.end()) {
+                auto& entry = hit->second;
+                if (entry.text == text && entry.format == fk && entry.phase_x == phase_x &&
+                    entry.phase_y == phase_y && entry.w == paint_w && entry.h == paint_h &&
+                    entry.background == background && entry.color.r == color.r && entry.color.g == color.g &&
+                    entry.color.b == color.b && entry.color.a == color.a &&
+                    uniform_background(cv, x0, y0, paint_w, paint_h, background)) {
+                    entry.used = ++painted_clock_;
+                    for (int j = 0; j < paint_h; ++j)
+                        std::memcpy(cv.px + size_t(y0 + j) * cv.stride + size_t(x0) * 4,
+                                    entry.pixels.data() + size_t(j) * paint_w * 4, size_t(paint_w) * 4);
+                    return true;
+                }
+            }
+            // Admit only repeated paints. A stream of unique counters/log messages
+            // should not allocate and evict megabytes of single-use bitmaps.
+            auto& seen = painted_seen_[paint_slot];
+            // A fresh subpixel position cannot hit a retained paint yet. Defer
+            // the full background scan until reuse, and always verify every
+            // destination pixel before copying a cached DirectWrite result.
+            retain_paint = seen == paint_key && uniform_background(cv, x0, y0, paint_w, paint_h, background);
+            seen = paint_key;
+        }
         DIBSECTION dib{};
         if (!bitmap(std::min(4096, x1 - x0), std::min(512, y1 - y0), dib)) return false;
         Renderer renderer(target_.get(), params_.get(), RGB(color.r, color.g, color.b));
         // DirectWrite 在真实背景上应用系统 gamma、对比度和 ClearType 参数。
         // 不从黑底白字提取灰度掩膜，避免深浅主题使用同一掩膜导致笔画失真。
-        GdiFlush();
         auto row = [&](int index) {
             // BitmapRenderTarget 保证 top-down；GetObject 返回的 biHeight 仍可能为正。
             return static_cast<uint8_t*>(dib.dsBm.bmBits) + size_t(index) * dib.dsBm.bmWidthBytes;
@@ -3730,8 +7106,22 @@ class DirectWriteTextRenderer : public GdiTextRenderer {
                 uint8_t* dst = cv.px + size_t(ty + j) * cv.stride + size_t(tx) * 4;
                 const uint8_t* src = row(j);
                 if (color.a == 255) {
-                    std::memcpy(dst, src, size_t(cols) * 4);
-                    for (int i = 0; i < cols; ++i) dst[i * 4 + 3] = 255;
+                    // Copy RGB and restore opaque alpha in one pass, rather than
+                    // memcpy followed by strided byte stores over the same row.
+                    int i = 0;
+#if defined(AINO_CPU_SSE2)
+                    const __m128i alpha = _mm_set1_epi32(int(0xff000000u));
+                    for (; i + 4 <= cols; i += 4) {
+                        const __m128i pixels = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + size_t(i) * 4));
+                        _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + size_t(i) * 4), _mm_or_si128(pixels, alpha));
+                    }
+#endif
+                    for (; i < cols; ++i) {
+                        uint32_t pixel;
+                        std::memcpy(&pixel, src + size_t(i) * 4, 4);
+                        pixel |= 0xff000000u;
+                        std::memcpy(dst + size_t(i) * 4, &pixel, 4);
+                    }
                     continue;
                 }
                 for (int i = 0; i < cols; ++i, dst += 4, src += 4) {
@@ -3741,9 +7131,56 @@ class DirectWriteTextRenderer : public GdiTextRenderer {
                 }
             }
         }
+        if (retain_paint) {
+            const size_t cost = pixel_bytes + text.size() + sizeof(PaintedText) + 64;
+            auto existing = painted_.find(paint_key);
+            if (existing != painted_.end()) {
+                painted_bytes_ -=
+                    existing->second.pixels.size() + existing->second.text.size() + sizeof(PaintedText) + 64;
+                painted_.erase(existing);
+            }
+        }
+        if (retain_paint) {
+            const size_t cost = pixel_bytes + text.size() + sizeof(PaintedText) + 64;
+            while (!painted_.empty() && (painted_bytes_ + cost > (2u << 20) || painted_.size() >= 256)) {
+                auto oldest = painted_.begin();
+                for (auto it = painted_.begin(); it != painted_.end(); ++it)
+                    if (it->second.used < oldest->second.used)
+                        oldest = it;
+                painted_bytes_ -=
+                    oldest->second.pixels.size() + oldest->second.text.size() + sizeof(PaintedText) + 64;
+                painted_.erase(oldest);
+            }
+            PaintedText entry;
+            entry.text = text;
+            entry.format = fk;
+            entry.color = color;
+            entry.phase_x = phase_x;
+            entry.phase_y = phase_y;
+            entry.w = x1 - x0;
+            entry.h = y1 - y0;
+            entry.background = background;
+            entry.used = ++painted_clock_;
+            entry.pixels.resize(pixel_bytes);
+            for (int j = 0; j < entry.h; ++j)
+                std::memcpy(entry.pixels.data() + size_t(j) * entry.w * 4,
+                            cv.px + size_t(y0 + j) * cv.stride + size_t(x0) * 4, size_t(entry.w) * 4);
+            painted_bytes_ += cost;
+            painted_.emplace(paint_key, std::move(entry));
+        }
         return true;
     }
 public:
+    // 长列表或连续编辑的大量一次性字符串只保留小型布局工作集。
+    void streaming(bool enabled) {
+        if (streaming_ == enabled) return;
+        streaming_ = enabled;
+        // 两种布局的最大宽高不同，模式切换时丢弃过期布局和像素。
+        layouts_.clear();
+        layout_lru_.clear();
+        painted_.clear();
+        layout_bytes_ = painted_bytes_ = 0;
+    }
     explicit DirectWriteTextRenderer(std::string path = {}) : path_(std::move(path)) {}
     ~DirectWriteTextRenderer() override { release(); }
     void init(float dpi, const std::string& family, const std::string& mono) override {
@@ -3817,7 +7254,15 @@ public:
         }
     }
     void release() override {
-        layouts_.clear(); formats_.clear(); layout_bytes_ = 0;
+        painted_.clear();
+        painted_bytes_ = 0;
+        painted_clock_ = 0;
+        std::fill(std::begin(painted_seen_), std::end(painted_seen_), uint64_t(0));
+        layouts_.clear();
+        layout_lru_.clear();
+        layout_clock_ = 0;
+        formats_.clear();
+        layout_bytes_ = 0;
         target_.reset(); target_w_ = target_h_ = 0;
         collection_.reset();
         if (loader_registered_ && factory_) factory_->UnregisterFontCollectionLoader(&loader_);
@@ -3886,6 +7331,258 @@ public:
 };
 #endif // AINO_PLATFORM_WINDOWS
 
+// 每帧仍照常运行用户回调、布局和命中测试。只记录可独立重放的绘制操作，
+// 比较最终可见内容后再光栅化；需读回像素的操作在原位置提交全部待绘制命令。
+struct PaintOp {
+    enum Kind { Fill, Rounded, Stroke, Inner, Text, Mono, Circle, Line, Gradient, Shadow, Icon, Arc, Tail } kind;
+    Rect box, clip;
+    Color color;
+    float radius = 0, width = 0, smooth = 0;
+    std::string text;
+    float font_size = 0;
+    int weight = 400;
+    Color bottom;
+    std::shared_ptr<const SystemIconMask> icon;
+    float sweep = 0;
+
+    Rect bounds() const {
+        if (kind == Text || kind == Mono) return clip;
+        Rect r = box;
+        if (kind == Line)
+            r = Rect(std::min(box.x, box.right()), std::min(box.y, box.bottom()),
+                     std::fabs(box.w), std::fabs(box.h)).expand(width * .5f + 1);
+        if (kind == Shadow) r = box.offset(0, smooth).expand(width * 1.35f);
+        if (kind == Circle || kind == Arc || kind == Tail) r = box.expand(radius + width * .5f + 1);
+        return r.intersect(clip);
+    }
+    static bool equal(Rect a, Rect b) {
+        return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h;
+    }
+    // 小数 DPI 下 (n / scale) * scale 有浮点尾差。只在整数平移时容许千分之一
+    // 像素以内的误差，且不得跨越字形基线的取整边界。原位绘制仍严格比较。
+    bool matches(const PaintOp& other, float dy) const {
+        return kind == other.kind && (kind != Tail || int(dy) % 4 == 0)
+            && box.x == other.box.x && box.w == other.box.w && box.h == other.box.h
+            && (box.y + dy == other.box.y || (dy && std::fabs(box.y + dy - other.box.y) < .001f
+                && std::floor(box.y + dy + .5f) == std::floor(other.box.y + .5f)))
+            && color == other.color && radius == other.radius && width == other.width
+            && smooth == other.smooth && font_size == other.font_size && weight == other.weight
+            && bottom == other.bottom && icon == other.icon && sweep == other.sweep && text == other.text;
+    }
+    bool same(const PaintOp& other) const { return equal(clip, other.clip) && matches(other, 0); }
+
+    void draw(Canvas& cv, TextRenderer& renderer, int top, Rect region) const {
+        const Rect r = box.offset(0, -float(top));
+        const Rect c = clip.intersect(region).offset(0, -float(top));
+        if (c.empty()) return;
+        cv.set_clip(int(c.x), int(c.y), int(std::ceil(c.right())), int(std::ceil(c.bottom())));
+        switch (kind) {
+        case Fill:   raster_fill_rect(cv, r, color, radius, smooth); break;
+        case Rounded: raster_rrect(cv, r, color, radius, smooth); break;
+        case Stroke: raster_rrect_stroke(cv, r, color, radius, width, smooth); break;
+        case Inner:  raster_rrect_inner(cv, r, radius, width, color, smooth); break;
+        case Text:   renderer.draw(cv, text, r.x, r.y, font_size, weight, color, c); break;
+        case Mono:   renderer.draw_mono(cv, text, r.x, r.y, font_size, weight, color, c); break;
+        case Circle: raster_circle(cv, r.x, r.y, radius, color); break;
+        case Line:   raster_line(cv, r.x, r.y, r.right(), r.bottom(), color, width); break;
+        case Shadow: raster_shadow(cv, r, radius, width, color, smooth); break;
+        case Arc:    raster_arc(cv, r.x, r.y, radius, width, color, smooth, sweep, 1); break;
+        case Tail:   raster_ring_tail(cv, r.x, r.y, radius, width, color, smooth, .14f, top); break;
+        case Gradient: {
+            RowPaint paint;
+            paint.c0 = color; paint.c1 = bottom; paint.grad = true;
+            paint.y0 = r.y; paint.y1 = r.bottom();
+            raster_rrect_paint(cv, r, paint, radius, smooth);
+            break;
+        }
+        case Icon: {
+            const int left = int(r.x), y0 = int(r.y);
+            const int x0 = std::max(left, cv.clip_x0), x1 = std::min(left + icon->width, cv.clip_x1);
+            if (x0 < x1) for (int y = std::max(y0, cv.clip_y0); y < std::min(y0 + icon->height, cv.clip_y1); ++y)
+                cv.blend_mask_row8(y, x0, x1, color, icon->alpha.data() + size_t(y - y0) * icon->width + (x0 - left));
+            break;
+        }
+        }
+    }
+};
+
+struct PaintList {
+    Color bg;
+    std::vector<PaintOp> ops;
+    Rect viewport, interior;
+    // editor 标识能安全平移正文的视口；large_editor 只决定后备缓冲的大小。
+    bool editor = false, large_editor = false;
+    size_t text_bytes = 0;
+    float scroll = 0;
+    size_t first = 0, last = 0, after_ring = 0;
+    uint64_t fonts = 0;
+
+    void reset(Color color, uint64_t revision) {
+        bg = color;
+        fonts = revision;
+        ops.clear();
+        viewport = interior = {};
+        editor = large_editor = false;
+        text_bytes = 0;
+        first = last = after_ring = 0;
+        scroll = 0;
+    }
+    void add_scroll(Rect view, float offset, float gutter) {
+        if (view.empty() || view.w <= gutter) return;
+        if (view.w * view.h <= viewport.w * viewport.h) return;
+        viewport = interior = view;
+        interior.w -= gutter;
+        scroll = offset;
+        editor = false;
+    }
+    void paint(Canvas cv, TextRenderer& text, int top, Rect region) const {
+        cv.clear_clip();
+        for (int y = int(region.y); y < int(region.bottom()); ++y)
+            cv.fill_row_fast(y - top, int(region.x), int(region.right()), bg);
+        for (const auto& op : ops)
+            if (!op.bounds().intersect(region).empty()) op.draw(cv, text, top, region);
+    }
+    bool compact() const { return large_editor && (editor || viewport.empty()); }
+};
+
+// 按绘制顺序比较区域内的全部图元，包含遮挡、裁剪、颜色和文字。
+// 只有整数平移才可复用抗锯齿像素；与原视口相交部分之外的命令不参与比较。
+inline Rect changed_region(const PaintList& old, const PaintList& now, Rect region, int dy) {
+    const bool editor = dy && now.editor;
+    auto next = [&](const PaintList& list, size_t& i, int delta, Rect& visible) {
+        const size_t end = editor ? list.last : list.ops.size();
+        while (i < end) {
+            const auto& op = list.ops[i++];
+            visible = op.bounds().offset(0, float(delta)).intersect(region);
+            if (!visible.empty()) return;
+        }
+        visible = {};
+    };
+    size_t a = editor ? old.first : 0, b = editor ? now.first : 0;
+    Rect dirty;
+    auto include = [&](Rect r) {
+        if (r.empty()) return;
+        dirty = dirty.empty() ? r : Rect::from_ltrb(std::min(dirty.x, r.x), std::min(dirty.y, r.y),
+            std::max(dirty.right(), r.right()), std::max(dirty.bottom(), r.bottom()));
+    };
+    for (;;) {
+        Rect before, after;
+        next(old, a, dy, before);
+        next(now, b, 0, after);
+        if (before.empty() && after.empty()) return dirty;
+        // 几何、颜色、亚像素字形位置必须一致。只将裁剪覆盖范围向外取整，
+        // 这样阴影包围盒的浮点尾差不会使整个视口失效。
+        if (!before.empty() && !after.empty() && old.ops[a-1].matches(now.ops[b-1], float(dy))
+            && std::floor(before.x) == std::floor(after.x) && std::floor(before.y) == std::floor(after.y)
+            && std::ceil(before.right()) == std::ceil(after.right())
+            && std::ceil(before.bottom()) == std::ceil(after.bottom())) continue;
+        include(before);
+        include(after);
+    }
+}
+
+// 最多六块：平移交集内的变化、视口外四边、滚动新露出的一边。
+constexpr int paint_band_rows = 72;
+struct PaintDamage {
+    Rect regions[6], scroll_area, bounds;
+    int count = 0, dy = 0;
+
+    void add(Rect r) {
+        r = r.intersect(bounds);
+        if (r.empty()) return;
+        regions[count++] = Rect::from_ltrb(std::floor(r.x), std::floor(r.y),
+                                            std::ceil(r.right()), std::ceil(r.bottom()));
+    }
+    Rect overlap() const { return scroll_area.intersect(scroll_area.offset(0, float(dy))); }
+    // 支持带行填充的表面。向下滚动时从下向上复制，避免覆盖源行。
+    void move(Canvas cv) const {
+        if (!dy) return;
+        const Rect r = overlap();
+        for (int i = 0; i < int(r.h); ++i) {
+            const int y = dy > 0 ? int(r.bottom()) - 1 - i : int(r.y) + i;
+            auto* dst = cv.px + size_t(y) * cv.stride + size_t(r.x) * 4;
+            std::memcpy(dst, dst - std::ptrdiff_t(dy) * cv.stride, size_t(r.w) * 4);
+        }
+    }
+};
+
+inline bool scroll_damage(PaintDamage& damage, const PaintList& old, const PaintList& now) {
+    const float delta = old.scroll - now.scroll;
+    const float shift = std::round(delta);
+    if (!std::isfinite(shift) || !shift || std::fabs(shift - delta) > .001f
+        || std::abs(shift) >= now.interior.h || std::abs(shift) >= damage.bounds.h
+        || now.editor != old.editor || !PaintOp::equal(now.viewport, old.viewport)
+        || !PaintOp::equal(now.interior, old.interior)) return false;
+    const int dy = int(shift);
+    const Rect inner = now.interior;
+    if (inner.empty() || inner.x < 0 || inner.y < 0 || inner.right() > damage.bounds.w
+        || inner.bottom() > damage.bounds.h) return false;
+    struct { int left, top, right, bottom; } area{
+        int(std::ceil(inner.x)), int(std::ceil(inner.y)),
+        int(std::floor(inner.right())), int(std::floor(inner.bottom()))};
+    if (area.left >= area.right || area.bottom - area.top <= std::abs(dy)) return false;
+    if (now.editor) {
+        // 编辑器内的背景、边框和焦点环固定，正文和光标随视口移动。
+        if (old.first != now.first || old.ops.size() - old.last != now.ops.size() - now.last) return false;
+        for (size_t i = 0; i < now.first; ++i) if (!now.ops[i].same(old.ops[i])) return false;
+        for (size_t i = now.last; i < now.ops.size(); ++i) {
+            if (!now.ops[i].same(old.ops[old.last + i - now.last])) return false;
+            if (i >= now.after_ring && !now.ops[i].bounds().intersect(inner).empty()) return false;
+        }
+        for (auto list : {&old, &now}) for (size_t i = list->first; i < list->last; ++i) {
+            const Rect r = list->ops[i].bounds();
+            if (r.x < area.left || r.right() > area.right) return false;
+        }
+    }
+    const int top = area.top + std::max(dy, 0), bottom = area.bottom + std::min(dy, 0);
+    const Rect overlap = Rect::from_ltrb(float(area.left), float(top), float(area.right), float(bottom));
+    const Rect dirty = changed_region(old, now, overlap, dy);
+    if (dirty.w * dirty.h > overlap.w * overlap.h * .6f) return false;
+    damage.dy = dy;
+    damage.scroll_area = Rect::from_ltrb(float(area.left), float(area.top), float(area.right), float(area.bottom));
+    damage.add(dirty);
+    auto update = [&](Rect r) {
+        if (!r.empty()) damage.add(changed_region(old, now, r, 0));
+    };
+    if (now.editor) {
+        damage.add(Rect::from_ltrb(float(area.left), now.viewport.y, float(area.right), float(top)));
+        damage.add(Rect::from_ltrb(float(area.left), float(bottom), float(area.right), now.viewport.bottom()));
+    } else {
+        // 视口之外的固定工具栏、导航和滚动条可以独立更新。
+        update(Rect::from_ltrb(0, 0, float(area.left), damage.bounds.h));
+        update(Rect::from_ltrb(float(area.right), 0, damage.bounds.w, damage.bounds.h));
+        update(Rect::from_ltrb(float(area.left), 0, float(area.right), float(area.top)));
+        update(Rect::from_ltrb(float(area.left), float(area.bottom), float(area.right), damage.bounds.h));
+        const int exposed = dy > 0 ? area.top : bottom;
+        damage.add(Rect(float(area.left), float(exposed), overlap.w, float(std::abs(dy))));
+    }
+    return true;
+}
+
+inline PaintDamage paint_damage(const PaintList* previous, const PaintList& now, int w, int h) {
+    PaintDamage damage{};
+    damage.bounds = Rect(0, 0, float(w), float(h));
+    if (!previous || !(previous->bg == now.bg) || previous->fonts != now.fonts) {
+        damage.add(damage.bounds);
+        return damage;
+    }
+    const auto& old = *previous;
+    if (scroll_damage(damage, old, now)) return damage;
+    // 去掉相同前后缀，只重绘新增、删除或变化的图元覆盖范围。
+    size_t begin = 0, a = old.ops.size(), b = now.ops.size();
+    while (begin < a && begin < b && old.ops[begin].same(now.ops[begin])) ++begin;
+    while (a > begin && b > begin && old.ops[a-1].same(now.ops[b-1])) { --a; --b; }
+    float left = float(w), top = float(h), right = 0, bottom = 0;
+    auto include = [&](Rect r) {
+        left = std::min(left, r.x); top = std::min(top, r.y);
+        right = std::max(right, r.right()); bottom = std::max(bottom, r.bottom());
+    };
+    for (size_t i = begin; i < a; ++i) include(old.ops[i].bounds());
+    for (size_t i = begin; i < b; ++i) include(now.ops[i].bounds());
+    damage.add(Rect::from_ltrb(left, top, right, bottom));
+    return damage;
+}
+
 } // namespace detail
 } // namespace aino
 
@@ -3893,18 +7590,70 @@ public:
 namespace aino {
 
 // Canvas / TextRenderer 在 detail 里实现，但它们是可替换的扩展点，所以提上来
+/**
+ * @brief 底层借用画布；定义仅在实现单元可见，尺寸为物理像素。
+ * @note 此导出仅在 AINO_IMPLEMENTATION 单元可见。
+ */
 using detail::Canvas;
+/**
+ * @brief 平台文本后端接口；定义仅在实现单元可见，尺寸为物理像素。
+ * @note 此导出仅在 AINO_IMPLEMENTATION 单元可见。
+ */
 using detail::TextRenderer;
+/**
+ * @brief 解码为码点数组；定义及参数契约见 detail::utf8_codepoints()。
+ * @note 此导出仅在 AINO_IMPLEMENTATION 单元可见。
+ */
 using detail::utf8_codepoints;
+/**
+ * @brief 编码码点片段；定义及范围约束见 detail::utf8_from_codepoints()。
+ * @note 此导出仅在 AINO_IMPLEMENTATION 单元可见。
+ */
 using detail::utf8_from_codepoints;
+/**
+ * @brief 无临时分配的码点计数；输入须为有效 UTF-8。
+ * @note 此导出仅在 AINO_IMPLEMENTATION 单元可见。
+ */
 using detail::utf8_count;
+/**
+ * @brief 将码点位置转换为字节偏移；不合并字素。
+ * @note 此导出仅在 AINO_IMPLEMENTATION 单元可见。
+ */
 using detail::utf8_byte_offset;
+/**
+ * @brief 按库内规则统计字素，不承诺完整 Unicode 分段覆盖。
+ * @note 此导出仅在 AINO_IMPLEMENTATION 单元可见。
+ */
 using detail::utf8_grapheme_count;
+/**
+ * @brief 将字素下标转换为字节偏移，越界下标钳制到文本范围。
+ * @note 此导出仅在 AINO_IMPLEMENTATION 单元可见。
+ */
 using detail::utf8_grapheme_byte_offset;
+/**
+ * @brief 把码点位置吸附到字素边界，返回码点位置。
+ * @note 此导出仅在 AINO_IMPLEMENTATION 单元可见。
+ */
 using detail::utf8_snap_grapheme;
+/**
+ * @brief 取得前一个字素边界，参数及结果均为码点位置。
+ * @note 此导出仅在 AINO_IMPLEMENTATION 单元可见。
+ */
 using detail::utf8_previous_grapheme;
+/**
+ * @brief 取得后一个字素边界，参数及结果均为码点位置。
+ * @note 此导出仅在 AINO_IMPLEMENTATION 单元可见。
+ */
 using detail::utf8_next_grapheme;
+/**
+ * @brief 有限浮点值的闭区间钳制，调用方保证下限不大于上限。
+ * @note 此导出仅在 AINO_IMPLEMENTATION 单元可见。
+ */
 using detail::clampf;
+/**
+ * @brief 不钳制比例的浮点线性插值，可外推。
+ * @note 此导出仅在 AINO_IMPLEMENTATION 单元可见。
+ */
 using detail::lerpf;
 
 namespace detail {
@@ -3922,8 +7671,21 @@ void wayland_destroy(Window* self);
 #elif defined(AINO_PLATFORM_MACOS)
 void cocoa_create(Window* self, const WindowConfig& cfg);
 void cocoa_destroy(Window* self);
+#elif defined(AINO_PLATFORM_ANDROID)
+void android_create(Window* self, const WindowConfig& cfg);
+void android_destroy(Window* self);
 #endif
 } // namespace detail
+
+// 诊断日志：部分 OEM 的 logcat 会过滤 INFO，诊断信息走 WARN。
+#if defined(AINO_PLATFORM_ANDROID)
+inline void android_diag(const char* fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    __android_log_vprint(ANDROID_LOG_WARN, "aino-diag", fmt, args);
+    va_end(args);
+}
+#endif
 
 // =============================================================================
 //  8.4  主题与图标
@@ -4211,6 +7973,8 @@ struct Ui::Impl {
     Cursor cursor = Cursor::Arrow;
     // AINO_PROF=1 时按图元分项累计耗时，定位"这一帧花在哪"。
     bool     prof_on = false;
+    uint64_t pf_image_us = 0, pf_shadow_us = 0, pf_blur_us = 0;
+    uint32_t pf_image_n = 0, pf_shadow_n = 0, pf_blur_n = 0;
     uint64_t pf_fill_us = 0, pf_stroke_us = 0, pf_text_us = 0, pf_circle_us = 0;
     uint32_t pf_fill_n = 0, pf_stroke_n = 0, pf_text_n = 0, pf_circle_n = 0;
     // 面积/字符数：用来分"面积大"还是"每像素慢" —— 只有耗时没有面积，
@@ -4219,6 +7983,53 @@ struct Ui::Impl {
 
     Canvas* canvas = nullptr;
     TextRenderer* text = nullptr;
+    detail::PaintList* paint_list = nullptr;
+    detail::PaintList* recording = nullptr;
+    std::function<void()> expand_canvas;
+    uint64_t font_revision = 0;
+    Rect paint_clip() const {
+        return canvas->clipped ? Rect::from_ltrb(float(canvas->clip_x0), float(canvas->clip_y0),
+                                                  float(canvas->clip_x1), float(canvas->clip_y1))
+                               : Rect(0, 0, float(canvas->w), float(canvas->h));
+    }
+    // 密集自绘或大段数据不应无限累积命令。达到上限后直接在全幅缓冲继续绘制。
+    bool can_record(size_t bytes = 0) {
+        if (!recording) return false;
+        if (recording->ops.size() >= 8192 || bytes > (1u << 20) - recording->text_bytes) {
+            expand_canvas();
+            return false;
+        }
+        recording->text_bytes += bytes;
+        return true;
+    }
+    bool record_shape(detail::PaintOp::Kind kind, Rect r, Color color, float radius,
+                      float width, float smooth, Color bottom = {},
+                      std::shared_ptr<const detail::SystemIconMask> icon = {}, float sweep = 0) {
+        if (!can_record()) return false;
+        detail::PaintOp op{kind, r, paint_clip(), color, radius, width, smooth, {}, 0, 400,
+                              bottom, std::move(icon), sweep};
+        if (!op.bounds().empty()) recording->ops.push_back(std::move(op));
+        return true;
+    }
+    bool record_text(const std::string& str, float x, float y, float size, int weight, Color color,
+                     Rect clip, bool mono = false) {
+        if (!can_record(str.size())) return false;
+        clip = clip.w < 0 ? paint_clip() : clip.intersect(paint_clip());
+        if (!clip.empty())
+            recording->ops.push_back({mono ? detail::PaintOp::Mono : detail::PaintOp::Text,
+                                      {x, y, 0, 0}, clip, color, 0, 0, 0,
+                                      str, size, weight, {}, {}, 0});
+        return true;
+    }
+    // 直接访问像素的操作需要全幅画布；先按原顺序提交所有已记录命令。
+    Canvas& raster() {
+        if (recording || (canvas && !canvas->px && expand_canvas)) expand_canvas();
+        return *canvas;
+    }
+    void paint_mono(const std::string& str, float x, float y, float size, int weight, Color color, Rect clip) {
+        if (record_text(str, x, y, size, weight, color, clip, true)) return;
+        text->draw_mono(raster(), str, x, y, size, weight, color, clip);
+    }
     // 本帧 clear() 的页面底色，clear_used 区分"本帧没调用过 clear() 和清成了白色"。
     // X11 后端拿它同步窗口背景像素（见 x11_update_background）：服务器在尺寸变化
     // 时只会用背景色补画面。
@@ -4278,10 +8089,14 @@ struct Ui::Impl {
     bool hover_would_change(float x, float y) const {
         if (active != 0 || input.down[0] || input.down[1] || input.down[2])
             return true;                              // 控件或自定义拖动中：位置会影响画面
-        if (hot_rect_valid) return !hot_rect.contains(x, y);
+        if (gate_next && focus_id && !focus_by_mouse
+            && focus_id == pointer_nav_focus && focus_scope_id == pointer_nav_scope
+            && (x != input.mouse.x || y != input.mouse.y)) return true;
+        // Parent regions can contain multiple interactive children. Compare all
+        // boundaries so movement between those children cannot be skipped.
         for (const Rect& r : hit_rects)
-            if (r.contains(x, y)) return true;        // 从空白进了某个控件
-        return false;                                 // 空白 → 空白
+            if (r.contains(x, y) != r.contains(input.mouse.x, input.mouse.y)) return true;
+        return hot_rect_valid && !hot_rect.contains(x, y);
     }
 
     // 无 interact 调用的控件也需登记悬停区，保证进出区域时触发重绘。
@@ -4292,7 +8107,7 @@ struct Ui::Impl {
         const Rect reg = clip_logic_on ? r.intersect(clip_logic_cur) : r;
         if (reg.empty()) return;
         if (hit_rects_next.size() < 4096) hit_rects_next.push_back(reg);
-        if (active == 0 && reg.contains(input.mouse.x, input.mouse.y)) {
+        if (input.pointer_hover && !input.touch_scrolling && active == 0 && reg.contains(input.mouse.x, input.mouse.y)) {
             next_hot_rect = reg;
             next_region_hit = true;
             next_hot_scope_id = state_scope_id;
@@ -4313,13 +8128,19 @@ struct Ui::Impl {
     uint64_t navigation_activated = 0;
     FocusTarget popup_return_focus;
     FocusTarget frame_start_focus;
+    bool popup_return_focus_by_mouse = false;
+    bool frame_start_focus_by_mouse = false;
+    // Only popups that switch keyboard selection on pointer motion opt in.
+    uint64_t pointer_nav_focus = 0, pointer_nav_scope = 0;
+    uint64_t pointer_nav_next_focus = 0, pointer_nav_next_scope = 0;
 
-    void focus_target(const FocusTarget& target) {
+    void focus_target(const FocusTarget& target, bool by_mouse = false) {
+        if (focus_by_mouse != by_mouse && request_repaint) request_repaint();
+        focus_by_mouse = by_mouse;
         if (focus_id == target.id && focus_scope_id == target.scope) return;
         paste.reset();
         focus_id = target.id; focus_scope_id = target.scope;
         focus = reinterpret_cast<void*>(static_cast<uintptr_t>(target.id));
-        focus_by_mouse = false;
         caret_blink = 0.0f;
         sel_anchor = -1;
         ime_comp.clear();
@@ -4463,7 +8284,10 @@ struct Ui::Impl {
     //     传入口的 seq+1 就漏挡：侧栏先画 select、紧接着画列表项，那些列表项
     //     的序号更大，会被判成"在弹层上面"，点击直接穿到列表项上。
     void gate_claim(const Rect& r, uint64_t z) {
-        if (!gate_on && !gate_next) popup_return_focus = frame_start_focus;
+        if (!gate_on && !gate_next) {
+            popup_return_focus = frame_start_focus;
+            popup_return_focus_by_mouse = frame_start_focus_by_mouse;
+        }
         if (gate_next_allow_n < GATE_SLOTS) {
             gate_next_allow[gate_next_allow_n] = r;
             gate_next_allow_z[gate_next_allow_n] = z;
@@ -4477,12 +8301,8 @@ struct Ui::Impl {
     // ---- 文本折行缓存 ----
     // 折行是 O(字符数) 的逐字量宽。一段 20 万字的文档，每帧重排一次就是
     // 十几毫秒 —— 于是"大块文本"在立即模式里必然卡。这里把**整段**折行结果
-    // 按 (文本地址, 长度, 宽度, 字号, 字重, wrap) 缓存起来，命中就是一次
-    // 哈希 + 一次 memcmp。
-    //
-    // 为什么用地址当键：以内容做键要先把整串哈希一遍（20 万字 ≈ 200µs），
-    // 每帧都付不起。地址在调用方的 string 不扩容时是稳定的，配合 entry 里
-    // 存的原文本做 memcmp 校验，碰撞/复用地址都不会出错（只是退化成重排）。
+    // 按 (文本内容, 长度, 宽度, 字号, 字重, wrap) 缓存。命中时核对全文，
+    // 临时字符串换地址仍可复用，哈希冲突只会引起重排。
     struct WrapEntry {
         std::string text;
         float max_w = 0.0f, pfs = 0.0f;
@@ -4546,6 +8366,20 @@ struct Ui::Impl {
         local.y = std::round(local.y * 2.f) * .5f;
         const uint64_t id = detail::hash_combine(parent.id, detail::make_id(kind, local, extra));
         return state_scope_id ? detail::hash_combine(state_scope_id, id) : id;
+    }
+
+    // 触屏和触控板的滚轮增量常小于一像素。保留余量，避免逐帧四舍五入吞掉慢滑。
+    float wheel_offset(uint64_t id, float offset, float delta, float limit) {
+        if (!recording) return detail::clampf(offset + delta, 0.f, limit);
+        float& remainder = flags[detail::hash_combine(id, detail::hash_string("wheel.remainder"))];
+        const float next = offset + delta + remainder;
+        if (next <= 0 || next >= limit) {
+            remainder = 0;
+            return detail::clampf(next, 0.f, limit);
+        }
+        const float snapped = std::min(limit, std::round(next * scale) / scale);
+        remainder = next - snapped;
+        return snapped;
     }
 
     // ---- 滚轮归属 ----
@@ -4738,6 +8572,7 @@ struct Ui::Impl {
         gate_on = gate_next = false;
         gate_allow_n = gate_next_allow_n = 0;
         input.text_input.clear();
+        input.text_edits.clear();
         input.wheel = 0;
         for (int i = 0; i < KEY_COUNT; ++i) input.key_pressed[i] = false;
     }
@@ -4767,6 +8602,7 @@ void Ui::release_state_scope(uint64_t id) {
 
 void Ui::begin_frame(float w, float h, float dt, float dpi) {
     impl->frame_start_focus = {impl->focus_id, impl->focus_scope_id};
+    impl->frame_start_focus_by_mouse = impl->focus_by_mouse;
     impl->frame_open = true;
     impl->timed_repaint = false;
     impl->clear_used = false;
@@ -4790,20 +8626,16 @@ void Ui::begin_frame(float w, float h, float dt, float dpi) {
     }
     impl->gate_next = false;
     impl->gate_next_allow_n = 0;
+    impl->pointer_nav_next_focus = impl->pointer_nav_next_scope = 0;
     impl->seq = 0;          // 本帧的 z 序从头数
     impl->focus_targets.clear();
     impl->focus_target_ids.clear();
     impl->activation_taken = false;
     impl->defer.clear();
-    impl->hot = impl->next_hot;
-    impl->hot_scope_id = impl->next_hot_scope_id;
     impl->next_hot = 0;
     impl->next_hot_scope_id = 0;
-    impl->hot_rect = impl->next_hot_rect;
-    impl->hot_rect_valid = (impl->hot != 0 || impl->next_region_hit) && impl->hot_rect.w > 0.0f;
     impl->next_hot_rect = Rect{};
     impl->next_region_hit = false;
-    impl->hit_rects.swap(impl->hit_rects_next);
     impl->hit_rects_next.clear();
     // 滚轮归属用的滚动区快照：上一帧收集完的搬到 scroll_memo，本帧重新收集。
     impl->scroll_memo.swap(impl->scroll_memo_next);
@@ -4858,10 +8690,11 @@ void Ui::end_frame() {
                 return (int(a.z >= Impl::Z_FRAME_END) * 2 + int(a.navigation))
                     < (int(b.z >= Impl::Z_FRAME_END) * 2 + int(b.navigation));
             });
-            impl->focus_target(*front);
+            impl->focus_target(*front, impl->input.pressed[0] || impl->input.pressed[1]
+                || impl->input.released[0] || impl->input.released[1] || impl->focus_by_mouse);
         }
     } else if (impl->gate_on) {
-        impl->focus_target(impl->popup_return_focus);
+        impl->focus_target(impl->popup_return_focus, impl->popup_return_focus_by_mouse && impl->focus_by_mouse);
     }
     if (!impl->input.ctrl() && !impl->input.alt() && !impl->input.super()
         && (impl->input.key_hit(KEY_UP) || impl->input.key_hit(KEY_DOWN)
@@ -4917,6 +8750,16 @@ void Ui::end_frame() {
     if (impl->released_state_scopes.capacity() > 64)
         std::vector<uint64_t>().swap(impl->released_state_scopes);
 
+    // Publish the frame we just drew before the event loop decides whether the
+    // next pointer motion needs a frame. A one-frame-old snapshot misses popups.
+    impl->hot = impl->next_hot;
+    impl->hot_scope_id = impl->next_hot_scope_id;
+    impl->hot_rect = impl->next_hot_rect;
+    impl->hot_rect_valid = (impl->hot != 0 || impl->next_region_hit) && !impl->hot_rect.empty();
+    impl->hit_rects.swap(impl->hit_rects_next);
+    impl->pointer_nav_focus = impl->pointer_nav_next_focus;
+    impl->pointer_nav_scope = impl->pointer_nav_next_scope;
+
     // 清掉"本帧一次性"的输入事件
     Input& in = impl->input;
     // 原控件可能因刷新、切页或布局变化消失；延迟控件消费完松手后统一释放。
@@ -4926,7 +8769,8 @@ void Ui::end_frame() {
     in.double_click = false;
     in.click_count = 0;
     in.text_input.clear();
-    for (int i = 0; i < KEY_COUNT; ++i) in.key_pressed[i] = false;
+    in.text_edits.clear();
+    for (int i = 0; i < KEY_COUNT; ++i) { in.key_pressed[i] = false; in.key_repeat[i] = 0; }
     in.mouse_delta = Vec2(0, 0);
     in.mouse_prev = in.mouse;
     if (impl->paste && impl->paste->id != impl->focus_id) impl->paste.reset();
@@ -4955,7 +8799,8 @@ const Input& Ui::input() const {
 }
 const Input& Ui::raw_input() const { return impl->input; }
 bool Ui::pointer_available() const {
-    return !impl->measure_on && !impl->gate_blocked_pointer() &&
+    return (impl->input.pointer_hover || impl->input.touch_scrolling) &&
+           !impl->measure_on && !impl->gate_blocked_pointer() &&
            !impl->clip_excludes(impl->input.mouse.x, impl->input.mouse.y);
 }
 const Theme& Ui::theme() const { return impl->theme; }
@@ -4964,6 +8809,8 @@ void Ui::set_theme(const Theme& t) {
         || impl->theme.font_family_mono != t.font_family_mono;
     impl->theme = t;
     if (fonts_changed) {
+        if (impl->recording && !impl->measure_on) impl->raster();
+        ++impl->font_revision;
         if (impl->text) impl->text->reconfigure(impl->scale, t.font_family, t.font_family_mono);
         impl->adv_cache.clear();
         impl->wrap_cache.clear(); impl->wrap_lru.clear(); impl->wrap_bytes = 0;
@@ -5041,7 +8888,8 @@ bool Ui::measuring() const { return impl->measure_on; }
 bool Ui::hovered(const Rect& box) {
     if (impl->measure_on) return false;
     impl->hover_region(box);
-    return box.contains(impl->input.mouse.x, impl->input.mouse.y)
+    return impl->input.pointer_hover && !impl->input.touch_scrolling
+        && box.contains(impl->input.mouse.x, impl->input.mouse.y)
         && !impl->clip_excludes(impl->input.mouse.x, impl->input.mouse.y)
         && !impl->gate_blocked_pointer();
 }
@@ -5050,19 +8898,39 @@ bool Ui::hovered(const Rect& box) {
 //  hover 等状态的帧间插值
 // -----------------------------------------------------------------------------
 namespace detail {
-inline float animate_value(Ui::Impl* im, uint64_t id, float target, float speed = 14.0f) {
+inline float transition_dt(float dt) {
+    // Idle time precedes the new interaction; it must not finish its transition.
+    return dt > 1.0f / 15.0f ? 1.0f / 60.0f : dt;
+}
+inline float animate_value(Ui::Impl* im, uint64_t id, float target, float speed = 14.0f,
+                           int quantized_alpha = -1, float alpha_scale = 1.0f) {
     // 测量不能创建动画状态；否则首次显示时会把选中控件从零重新播放。
     if (im->measure_on) {
         const float* found = im->anim.peek(id);
         return found ? *found : target;
     }
-    float& cur = im->anim[id];
+    float* existing = im->anim.get_if(id);
+    // A never-hovered/never-pressed widget needs no retained zero-valued node.
+    // Existing nodes keep their identity, interpolation and owner lifetime.
+    if (!existing && target == 0.0f)
+        return 0.0f;
+    float& cur = existing ? *existing : im->anim[id];
     float d = target - cur;
     if (std::fabs(d) < 0.0015f) {
         if (cur != target) { cur = target; if (im->request_repaint) im->request_repaint(); }
         return cur;
     }
-    cur += d * clampf(im->dt * speed, 0.0f, 1.0f);
+    cur += d * (1.0f - std::exp(-std::max(speed, 0.0f) * transition_dt(im->dt)));
+    if (quantized_alpha >= 0) {
+        // The caller must use this value only for the same truncated alpha.
+        const auto alpha = [&](float value) {
+            return uint8_t(clampf(float(quantized_alpha) * value * alpha_scale, 0.0f, 255.0f));
+        };
+        if (alpha(cur) == alpha(target)) {
+            cur = target;
+            return cur;
+        }
+    }
     if (im->request_repaint) im->request_repaint();   // 动画没结束，继续要帧
     return cur;
 }
@@ -5080,9 +8948,19 @@ struct Interact {
     bool clicked = false;    // 本帧完成一次点击
 };
 
+inline Vec2 keyboard_move(const Input& input) {
+    if (input.ctrl() || input.alt() || input.super() || input.any_ctrl_key() || input.any_alt_key())
+        return {};
+    const auto movement = [&](int key) {
+        return float(input.key_times(key)) * (input.shift_of(key) ? 16.0f : 4.0f);
+    };
+    return Vec2(movement(KEY_RIGHT) - movement(KEY_LEFT), movement(KEY_DOWN) - movement(KEY_UP));
+}
+
 inline void grab_focus(Ui::Impl* im, uint64_t id);
 
-inline Interact interact(Ui::Impl* im, uint64_t id, const Rect& r, bool enabled, bool navigation = false) {
+inline Interact interact(Ui::Impl* im, uint64_t id, const Rect& r, bool enabled,
+                         bool navigation = false, bool keyboard_only = false) {
     Interact res;
     // 测量模式只记账：不碰 hot/active/gate，也不产生 hover/click。
     // 否则每帧跑一遍测量就会把交互状态搅乱（按钮可能在测量阶段"被点"）。
@@ -5090,11 +8968,18 @@ inline Interact interact(Ui::Impl* im, uint64_t id, const Rect& r, bool enabled,
     const Input& in = im->input;
     const uint64_t z = ++im->seq;      // 先取序号：它同时是"我在第几层"
     const Rect focus_box = im->clip_logic_on ? r.intersect(im->clip_logic_cur) : r;
+    if (!enabled || focus_box.empty()) {
+        if (im->active == id && im->active_scope_id == im->state_scope_id) im->active = 0;
+        if (im->focus_id == id && im->focus_scope_id == im->state_scope_id)
+            im->focus_target({});
+        return res;
+    }
     if (enabled && !focus_box.empty() && !im->clip_excludes(focus_box.cx(), focus_box.cy())
         && !im->gate_blocked(z, focus_box.cx(), focus_box.cy())
         && im->focus_target_ids.insert(id).second) {
         im->focus_targets.push_back({id, im->state_scope_id, focus_box, z, navigation});
     }
+    if (keyboard_only) return res;
     // 键盘按焦点控件的可见区域判定；鼠标可以停在浮层外，激活仍然有效。
     if (enabled && !focus_box.empty() && !im->gate_blocked(z, focus_box.cx(), focus_box.cy())
         && im->focus_id == id && im->focus_scope_id == im->state_scope_id
@@ -5106,23 +8991,22 @@ inline Interact interact(Ui::Impl* im, uint64_t id, const Rect& r, bool enabled,
     }
     // 浮层打开时，遮罩上的鼠标不属于任何下层控件；被浮层盖住的控件同样不算。
     // 少了这一句，点遮罩 / 点面板都会同时点到它下面的按钮 —— 最典型的穿透。
+    // Register visible bounds even while the pointer is outside the popup gate:
+    // entering one of these bounds must be able to wake hover rendering.
+    if (im->hit_rects_next.size() < 4096) im->hit_rects_next.push_back(focus_box);
     if (im->gate_blocked(z, in.mouse.x, in.mouse.y)) {
         if (im->active == id) im->active = 0;   // 遮罩上松开不算点击
         return res;
     }
-    bool inside = enabled && r.contains(in.mouse.x, in.mouse.y);
+    bool inside = enabled && in.pointer_hover && !in.touch_scrolling && r.contains(in.mouse.x, in.mouse.y);
     // 裁剪区之外的东西**看得见才有资格被点**。滚动列表会把超出视口的行裁掉，
     // 那些行的矩形仍然落在坐标上（gallery 的页脚下方压着十几行），不判裁剪的话
     // 它们照样抢 hover / 点击。
     if (inside && im->clip_excludes(in.mouse.x, in.mouse.y)) inside = false;
-    if (enabled && im->hit_rects_next.size() < 4096) {
-        const Rect reg = im->clip_logic_on ? r.intersect(im->clip_logic_cur) : r;
-        if (!reg.empty()) im->hit_rects_next.push_back(reg);
-    }
     if (inside) {
         res.hovered = true;
         if (im->active == 0) {
-            im->next_hot = id; im->next_hot_rect = r; im->next_hot_scope_id = im->state_scope_id;
+            im->next_hot = id; im->next_hot_rect = focus_box; im->next_hot_scope_id = im->state_scope_id;
         }
         // 一帧里可能有多个控件都包含指针（叠放的、或没被裁干净的），但"按下"
         // 只属于一个控件：谁先画谁先认领。少了这道闸，一次点击会被后面的控件
@@ -5214,7 +9098,8 @@ inline void rrect_poly(const Ui::Impl* im, const Rect& r, float radius, std::vec
 // =============================================================================
 void Ui::clear(const Color& c) {
     if (impl->measure_on) return;
-    if (impl->canvas) impl->canvas->clear(c);
+    if ((impl->recording = impl->paint_list)) impl->recording->reset(c, impl->font_revision);
+    else if (impl->canvas) impl->raster().clear(c);
     impl->clear_color = c;
     impl->clear_used = true;
 }
@@ -5227,7 +9112,7 @@ void Ui::fill_rect(const Rect& r, const Color& c, float radius) {
     // 有旋转 → 多边形（raster_rrect 只吃轴对齐矩形）
     if (impl->xf_rotated()) {
         detail::rrect_poly(impl, r, radius, detail::poly_scratch());
-        detail::raster_poly(*impl->canvas, detail::poly_scratch(), c);
+        detail::raster_poly(impl->raster(), detail::poly_scratch(), c);
         return;
     }
     Rect p = impl->xf_phys(r);
@@ -5235,42 +9120,13 @@ void Ui::fill_rect(const Rect& r, const Color& c, float radius) {
     float rad = impl->xf_len(std::max(radius, 0.0f));
     // 半径大到覆盖整个矩形时退化成胶囊/圆
     rad = std::min(rad, std::min(p.w, p.h) * 0.5f);
-    if (rad <= 0.35f) {
-        // 无圆角：整行快填 + 上下边界按覆盖率补
-        if (c.a == 255) {
-            int y0 = std::max(0, int(std::floor(p.y)));
-            int y1 = std::min(impl->canvas->h, int(std::ceil(p.bottom())));
-            int x0 = int(std::floor(p.x)), x1 = int(std::ceil(p.right()));
-            for (int y = y0; y < y1; ++y) {
-                float cov_y = clampf(std::min(float(y + 1), p.bottom()) - std::max(float(y), p.y), 0.0f, 1.0f);
-                if (cov_y >= 0.999f) {
-                    impl->canvas->fill_row_fast(y, x0, x1, c);
-                    // 只有首尾像素可能与矩形边界相交。
-                    if (x0 < p.x || x0 + 1 > p.right()) {
-                        float cov = clampf(std::min(float(x0 + 1), p.right()) - std::max(float(x0), p.x), 0.0f, 1.0f);
-                        impl->canvas->blend(x0, y, c, cov);
-                    }
-                    const int last = x1 - 1;
-                    if (last > x0 && (last < p.x || last + 1 > p.right())) {
-                        float cov = clampf(std::min(float(last + 1), p.right()) - std::max(float(last), p.x), 0.0f, 1.0f);
-                        impl->canvas->blend(last, y, c, cov);
-                    }
-                } else {
-                    for (int x = x0; x < x1; ++x) {
-                        float cov_x = clampf(std::min(float(x + 1), p.right()) - std::max(float(x), p.x), 0.0f, 1.0f);
-                        if (cov_x > 0.0f) impl->canvas->blend(x, y, c, cov_x * cov_y);
-                    }
-                }
-            }
-        } else {
-            detail::raster_rrect(*impl->canvas, p, c, 0.0f);
-        }
-        return;
-    }
-    detail::raster_rrect(*impl->canvas, p, c, rad, impl->theme.corner_smoothing);
+    if (impl->record_shape(detail::PaintOp::Fill, p, c, rad <= 0.35f ? 0.f : rad,
+                           0, impl->theme.corner_smoothing)) return;
+    detail::raster_fill_rect(impl->raster(), p, c, rad, impl->theme.corner_smoothing);
 }
 
 void Ui::draw_image(const Image& image, const Rect& box) {
+    detail::ProfTick _pt(&impl->pf_image_us, &impl->pf_image_n, impl->prof_on);
     if (!image.valid() || box.empty()) return;
     if (impl->measure_on) { impl->measure_add(box); return; }
     if (!impl->canvas) return;
@@ -5286,7 +9142,7 @@ void Ui::draw_image(const Image& image, const Rect& box) {
     const Rect bounds(left, top, right - left, bottom - top);
     if (!std::isfinite(bounds.x) || !std::isfinite(bounds.y) ||
         !std::isfinite(bounds.right()) || !std::isfinite(bounds.bottom())) return;
-    Canvas& cv = *impl->canvas;
+    Canvas& cv = impl->raster();
     const int x0 = std::max(cv.clipped ? cv.clip_x0 : 0,
         int(std::max(0.f, std::min(float(cv.w), std::floor(bounds.x)))));
     const int y0 = std::max(cv.clipped ? cv.clip_y0 : 0,
@@ -5295,31 +9151,376 @@ void Ui::draw_image(const Image& image, const Rect& box) {
         int(std::max(0.f, std::min(float(cv.w), std::ceil(bounds.right())))));
     const int y1 = std::min(cv.clipped ? cv.clip_y1 : cv.h,
         int(std::max(0.f, std::min(float(cv.h), std::ceil(bounds.bottom())))));
-    for (int y = y0; y < y1; ++y) for (int x = x0; x < x1; ++x) {
-        const float px = (float(x) + .5f) / impl->scale - m.e;
-        const float py = (float(y) + .5f) / impl->scale - m.f;
-        const float lx = (m.d * px - m.c * py) / det;
-        const float ly = (m.a * py - m.b * px) / det;
-        const float u = (lx - box.x) / box.w, v = (ly - box.y) / box.h;
-        if (u < 0.f || u >= 1.f || v < 0.f || v >= 1.f) continue;
-        const float fx = std::max(0.f, std::min(float(image.width - 1), u * image.width - .5f));
-        const float fy = std::max(0.f, std::min(float(image.height - 1), v * image.height - .5f));
-        const int sx = int(fx), sy = int(fy);
-        const int sx1 = std::min(sx + 1, image.width - 1), sy1 = std::min(sy + 1, image.height - 1);
-        const float dx = fx - sx, dy = fy - sy;
-        const float weights[] = {(1 - dx) * (1 - dy), dx * (1 - dy), (1 - dx) * dy, dx * dy};
-        const size_t indices[] = {
-            (size_t(sy) * image.width + sx) * 4u, (size_t(sy) * image.width + sx1) * 4u,
-            (size_t(sy1) * image.width + sx) * 4u, (size_t(sy1) * image.width + sx1) * 4u};
-        float alpha = 0, red = 0, green = 0, blue = 0;
-        for (int i = 0; i < 4; ++i) {
-            const uint8_t* p = &image.pixels[indices[i]];
-            const float a = weights[i] * p[3];
-            alpha += a; red += a * p[0]; green += a * p[1]; blue += a * p[2];
+    // 屏幕像素 → 图像坐标的映射是仿射的：逆变换提到循环外，用增量推进。
+    // 原实现每个像素都重算一遍逆矩阵、再做 3 次浮点除法（反预乘），
+    // 一屏 10 张 176×264 的图要 50 ms —— 图片滚动因此卡在 20 fps。
+    // 双线性语义、裁剪与 alpha 混合规则都保持不变：
+    //   · 四邻域都不透明时，权重和恒为 1，直接用加权和，不必再除以 alpha；
+    //   · 有半透明像素时退回原来的预乘累加 + 反预乘路径。
+    const float inv_det = 1.0f / det;
+    const float inv_scale = 1.0f / impl->scale;
+    const float lx_dx = m.d * inv_scale * inv_det;
+    const float ly_dy = m.a * inv_scale * inv_det;
+    const float u_scale = 1.0f / box.w;
+    const float v_scale = 1.0f / box.h;
+    const float w_img = float(image.width), h_img = float(image.height);
+    const size_t stride_px = size_t(image.width) * 4u;
+    const int last_x = image.width - 1, last_y = image.height - 1;
+
+    const float sx_px = (float(x0) + .5f) * inv_scale - m.e;
+    const float sy_px = (float(y0) + .5f) * inv_scale - m.f;
+    float lx_row = (m.d * sx_px - m.c * sy_px) * inv_det;
+    float ly_row = (m.a * sy_px - m.b * sx_px) * inv_det;
+
+    // 预缩放图片的横向采样为 1:1 时，整行共用纵向权重。
+    // 整数平移直接贴图；平滑滚动的亚像素平移仍保留双线性和预乘 alpha。
+    {
+        const float fx_at = (lx_row - box.x) * u_scale * w_img - .5f;
+        const float fy_at = (ly_row - box.y) * v_scale * h_img - .5f;
+        const float step_x = lx_dx * u_scale * w_img;
+        const float step_y = ly_dy * v_scale * h_img;
+        if (m.b == 0.0f && m.c == 0.0f &&
+            std::fabs(step_x - 1.0f) * w_img < 1e-5f &&
+            std::fabs(step_y - 1.0f) * h_img < 1e-5f &&
+            std::fabs(fx_at - std::round(fx_at)) < 1e-5f) {
+            const int sx_base = int(std::lround(fx_at));
+            const int begin = std::max(x0, x0 - sx_base);
+            const int end = std::min(x1, x0 + image.width - sx_base);
+            if (end <= begin) return;
+
+            const bool aligned_y = std::fabs(fy_at - std::round(fy_at)) < 1e-5f;
+            for (int y = y0; y < y1; ++y) {
+                const float sample_y = fy_at + float(y - y0);
+                if (sample_y < -.5f || sample_y >= h_img - .5f) continue;
+                const float fy = std::max(0.0f, std::min(float(last_y), sample_y));
+                const int sy = aligned_y ? int(std::lround(fy)) : int(fy);
+                const int sy1 = std::min(sy + 1, last_y);
+                const float wy = aligned_y ? 0.0f : fy - float(sy);
+                const float iy = 1.0f - wy;
+                const size_t offset = size_t(sx_base + begin - x0) * 4u;
+                const uint8_t* p = image.pixels.data() + size_t(sy) * stride_px + offset;
+                const uint8_t* q = image.pixels.data() + size_t(sy1) * stride_px + offset;
+                uint8_t* dst = cv.px + size_t(y) * size_t(cv.stride) + size_t(begin) * 4u;
+                for (int x = begin; x < end; ++x, p += 4, q += 4, dst += 4) {
+#if defined(AINO_CPU_NEON)
+                    if (x+4 <= end) {
+                        const uint8x16_t a = vld1q_u8(p), b = vld1q_u8(q);
+                        const uint8x16_t opacity = wy == 0.f ? a : vandq_u8(a,b);
+                        if (vminvq_u32(vshrq_n_u32(vreinterpretq_u32_u8(opacity),24)) == 255) {
+                            if (wy == 0.f && detail::CH_R == 0) vst1q_u8(dst,a);
+                            else {
+                                // Interpolate four pixels together. Eight-bit
+                                // weights differ from float by at most one channel
+                                // value; alpha/transparent edges keep the exact path.
+                                const uint16_t weight = uint16_t(wy*256.f+.5f), inverse = 256-weight;
+                                const uint16x8_t round = vdupq_n_u16(128);
+                                const uint16x8_t lo = vaddq_u16(vaddq_u16(
+                                    vmulq_n_u16(vmovl_u8(vget_low_u8(a)),inverse),
+                                    vmulq_n_u16(vmovl_u8(vget_low_u8(b)),weight)),round);
+                                const uint16x8_t hi = vaddq_u16(vaddq_u16(
+                                    vmulq_n_u16(vmovl_u8(vget_high_u8(a)),inverse),
+                                    vmulq_n_u16(vmovl_u8(vget_high_u8(b)),weight)),round);
+                                const uint8x16_t rgba = vcombine_u8(vshrn_n_u16(lo,8),vshrn_n_u16(hi,8));
+                                if (detail::CH_R == 0) vst1q_u8(dst,rgba);
+                                else {
+                                    uint32_t packed[4]; vst1q_u32(packed,vreinterpretq_u32_u8(rgba));
+                                    for (int i = 0; i < 4; ++i) {
+                                        const uint32_t value = packed[i];
+                                        const uint32_t swapped = (value&0xff00ff00u)|((value&0xffu)<<16)|((value>>16)&0xffu);
+                                        std::memcpy(dst+i*4,&swapped,4);
+                                    }
+                                }
+                            }
+                            x += 3; p += 12; q += 12; dst += 12; continue;
+                        }
+                        if (wy == 0.f) {
+                            cv.blend_rgba_row(y,x,x+4,p);
+                            x += 3; p += 12; q += 12; dst += 12; continue;
+                        }
+                    }
+#endif
+#if defined(AINO_CPU_SSE2)
+                    if (x + 4 <= end) {
+                        const __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
+                        const __m128i b = _mm_loadu_si128(reinterpret_cast<const __m128i*>(q));
+                        const __m128i mask = _mm_set1_epi32(int(0xff000000u));
+                        const __m128i opacity = wy == 0.0f ? a : _mm_and_si128(a, b);
+                        if (_mm_movemask_epi8(_mm_cmpeq_epi32(_mm_and_si128(opacity, mask), mask)) == 0xffff) {
+                            __m128i rgba = a;
+                            if (wy != 0.0f) {
+                                const __m128i zero = _mm_setzero_si128();
+                                const __m128 wi = _mm_set1_ps(iy), wf = _mm_set1_ps(wy);
+                                const __m128 half = _mm_set1_ps(.5f);
+                                auto mix4 = [&](__m128i v0, __m128i v1) {
+                                    return _mm_cvttps_epi32(_mm_add_ps(_mm_add_ps(
+                                        _mm_mul_ps(_mm_cvtepi32_ps(v0), wi),
+                                        _mm_mul_ps(_mm_cvtepi32_ps(v1), wf)), half));
+                                };
+                                const __m128i al = _mm_unpacklo_epi8(a, zero), ah = _mm_unpackhi_epi8(a, zero);
+                                const __m128i bl = _mm_unpacklo_epi8(b, zero), bh = _mm_unpackhi_epi8(b, zero);
+                                const __m128i lo = _mm_packs_epi32(
+                                    mix4(_mm_unpacklo_epi16(al, zero), _mm_unpacklo_epi16(bl, zero)),
+                                    mix4(_mm_unpackhi_epi16(al, zero), _mm_unpackhi_epi16(bl, zero)));
+                                const __m128i hi = _mm_packs_epi32(
+                                    mix4(_mm_unpacklo_epi16(ah, zero), _mm_unpacklo_epi16(bh, zero)),
+                                    mix4(_mm_unpackhi_epi16(ah, zero), _mm_unpackhi_epi16(bh, zero)));
+                                rgba = _mm_packus_epi16(lo, hi);
+                            }
+                            if (detail::CH_R == 2) {
+                                rgba = _mm_or_si128(_mm_and_si128(rgba, _mm_set1_epi32(int(0xff00ff00u))),
+                                    _mm_or_si128(_mm_slli_epi32(_mm_and_si128(rgba, _mm_set1_epi32(0xff)), 16),
+                                                 _mm_and_si128(_mm_srli_epi32(rgba, 16), _mm_set1_epi32(0xff))));
+                            }
+                            _mm_storeu_si128(reinterpret_cast<__m128i*>(dst), rgba);
+                            x += 3;
+                            p += 12;
+                            q += 12;
+                            dst += 12;
+                            continue;
+                        }
+                        if (wy == 0.0f) {
+                            // 非预乘 RGBA 与 Canvas 的通道顺序在寄存器内转换。
+                            // 保留浮点混合的运算顺序和舍入，透明像素仍保留原目标值。
+                            const __m128i zero = _mm_setzero_si128();
+                            const __m128i old = _mm_loadu_si128(reinterpret_cast<const __m128i*>(dst));
+                            const __m128i sl = _mm_unpacklo_epi8(a, zero), sh = _mm_unpackhi_epi8(a, zero);
+                            const __m128i dl = _mm_unpacklo_epi8(old, zero), dh = _mm_unpackhi_epi8(old, zero);
+                            auto blend4 = [](__m128i src, __m128i dest) {
+                                __m128 s = _mm_cvtepi32_ps(src);
+                                const __m128 alpha = _mm_mul_ps(_mm_shuffle_ps(s, s, _MM_SHUFFLE(3, 3, 3, 3)),
+                                    _mm_set1_ps(1.f / 255.f));
+                                if (detail::CH_R == 2) s = _mm_shuffle_ps(s, s, _MM_SHUFFLE(3, 0, 1, 2));
+                                const __m128 inverse = _mm_sub_ps(_mm_set1_ps(1.f), alpha);
+                                return _mm_cvttps_epi32(_mm_add_ps(_mm_add_ps(_mm_mul_ps(s, alpha),
+                                    _mm_mul_ps(_mm_cvtepi32_ps(dest), inverse)), _mm_set1_ps(.5f)));
+                            };
+                            const __m128i lo = _mm_packs_epi32(
+                                blend4(_mm_unpacklo_epi16(sl, zero), _mm_unpacklo_epi16(dl, zero)),
+                                blend4(_mm_unpackhi_epi16(sl, zero), _mm_unpackhi_epi16(dl, zero)));
+                            const __m128i hi = _mm_packs_epi32(
+                                blend4(_mm_unpacklo_epi16(sh, zero), _mm_unpacklo_epi16(dh, zero)),
+                                blend4(_mm_unpackhi_epi16(sh, zero), _mm_unpackhi_epi16(dh, zero)));
+                            const __m128i result = _mm_or_si128(_mm_packus_epi16(lo, hi), mask);
+                            const __m128i transparent = _mm_cmpeq_epi32(_mm_and_si128(a, mask), zero);
+                            _mm_storeu_si128(reinterpret_cast<__m128i*>(dst),
+                                _mm_or_si128(_mm_and_si128(transparent, old), _mm_andnot_si128(transparent, result)));
+                            x += 3;
+                            p += 12;
+                            q += 12;
+                            dst += 12;
+                            continue;
+                        }
+                    }
+#endif
+                    if (wy == 0.0f) {
+                        if (p[3] == 255) {
+                            dst[detail::CH_R] = p[0];
+                            dst[detail::CH_G] = p[1];
+                            dst[detail::CH_B] = p[2];
+                            dst[detail::CH_A] = 255;
+                        } else if (p[3] != 0) {
+                            cv.blend(x, y, Color(p[0], p[1], p[2], p[3]), 1.f);
+                        }
+                    } else if (p[3] == 255 && q[3] == 255) {
+                        dst[detail::CH_R] = uint8_t(p[0] * iy + q[0] * wy + .5f);
+                        dst[detail::CH_G] = uint8_t(p[1] * iy + q[1] * wy + .5f);
+                        dst[detail::CH_B] = uint8_t(p[2] * iy + q[2] * wy + .5f);
+                        dst[detail::CH_A] = 255;
+                    } else {
+                        const float a0 = iy * p[3], a1 = wy * q[3];
+                        const float alpha = a0 + a1;
+                        if (alpha > 0.0f) {
+                            cv.blend(x, y, Color(
+                                uint8_t((a0 * p[0] + a1 * q[0]) / alpha + .5f),
+                                uint8_t((a0 * p[1] + a1 * q[1]) / alpha + .5f),
+                                uint8_t((a0 * p[2] + a1 * q[2]) / alpha + .5f),
+                                uint8_t(std::min(alpha + .5f, 255.0f))), 1.f);
+                        }
+                    }
+                }
+            }
+            return;
         }
-        if (alpha > 0) cv.blend(x, y, Color(uint8_t(red / alpha + .5f),
-            uint8_t(green / alpha + .5f), uint8_t(blue / alpha + .5f),
-            uint8_t(std::min(alpha + .5f, 255.f))), 1.f);
+    }
+
+    // 页面缩放与共享海报飞行都没有旋转：横向采样表只算一次，所有行复用。
+    // 保留四邻域双线性过滤；透明边缘仍按预乘 alpha 插值后合成。
+    if (m.b == 0.0f && m.c == 0.0f && m.a > 0.0f && m.d > 0.0f) {
+
+        struct ImageColumn {
+            size_t offset0 = 0, offset1 = 0;
+            float weight = 0;
+            bool inside = false;
+        };
+        thread_local std::vector<ImageColumn> columns;
+        columns.resize(size_t(std::max(0, x1 - x0)));
+        for (int x = x0; x < x1; ++x) {
+            auto& column = columns[size_t(x - x0)];
+            const float px = (float(x) + .5f) * inv_scale - m.e;
+            const float u = (px / m.a - box.x) * u_scale;
+            column.inside = u >= 0.f && u < 1.f;
+            if (!column.inside) continue;
+            const float fx = std::max(0.f, std::min(w_img - 1.f, u * w_img - .5f));
+            const int sx = int(fx);
+            column.offset0 = size_t(sx) * 4u;
+            column.offset1 = size_t(std::min(sx + 1, last_x)) * 4u;
+            column.weight = fx - float(sx);
+        }
+        // 单行纹理沿纵向拉伸时，采样结果每行相同：先采样一次，再批量合成。
+        // 巨幕暗角使用这条路径；内存不随面板高度增长，缩放期间也不重复采样。
+        if (image.height == 1) {
+            thread_local std::vector<uint8_t> sampled;
+            sampled.assign(columns.size() * 4u, 0);
+            for (size_t x = 0; x < columns.size(); ++x) {
+                const auto& column = columns[x];
+                if (!column.inside) continue;
+                const uint8_t* a = image.pixels.data() + column.offset0;
+                const uint8_t* b = image.pixels.data() + column.offset1;
+                const float w1 = column.weight, w0 = 1.f - w1;
+                const float a0 = w0 * a[3], a1 = w1 * b[3], alpha = a0 + a1;
+                uint8_t* p = sampled.data() + x * 4u;
+                if (alpha <= 0.f) continue;
+                for (int c = 0; c < 3; ++c) {
+                    p[c] = uint8_t((a0 * a[c] + a1 * b[c]) / alpha + .5f);
+                }
+                p[3] = uint8_t(std::min(alpha + .5f, 255.f));
+            }
+            for (int y = y0; y < y1; ++y) {
+                const float py = (float(y) + .5f) * inv_scale - m.f;
+                const float v = (py / m.d - box.y) * v_scale;
+                if (v >= 0.f && v < 1.f) cv.blend_rgba_row(y, x0, x1, sampled.data());
+            }
+            return;
+        }
+        for (int y = y0; y < y1; ++y) {
+            const float py = (float(y) + .5f) * inv_scale - m.f;
+            const float v = (py / m.d - box.y) * v_scale;
+            if (v < 0.f || v >= 1.f) continue;
+            const float fy = std::max(0.f, std::min(h_img - 1.f, v * h_img - .5f));
+            const int sy = int(fy);
+            const float dy = fy - float(sy), iy = 1.f - dy;
+            const uint8_t* row0 = image.pixels.data() + size_t(sy) * stride_px;
+            const uint8_t* row1 = image.pixels.data() + size_t(std::min(sy + 1, last_y)) * stride_px;
+            uint8_t* dst = cv.px + size_t(y) * size_t(cv.stride) + size_t(x0) * 4u;
+            for (int x = x0; x < x1; ++x, dst += 4) {
+                const auto& column = columns[size_t(x - x0)];
+                if (!column.inside) continue;
+                const float dx = column.weight, ix = 1.f - dx;
+                const float weights[] = {ix * iy, dx * iy, ix * dy, dx * dy};
+                const uint8_t* taps[] = {row0 + column.offset0, row0 + column.offset1,
+                                         row1 + column.offset0, row1 + column.offset1};
+                if (taps[0][3] == 255 && taps[1][3] == 255 && taps[2][3] == 255 && taps[3][3] == 255) {
+#if defined(AINO_CPU_SSE2)
+                    const __m128i zero = _mm_setzero_si128();
+                    auto channels = [zero](const uint8_t* p) {
+                        uint32_t packed;
+                        std::memcpy(&packed, p, sizeof(packed));
+                        return _mm_cvtepi32_ps(_mm_unpacklo_epi16(
+                            _mm_unpacklo_epi8(_mm_cvtsi32_si128(int(packed)), zero), zero));
+                    };
+                    __m128 value = _mm_mul_ps(channels(taps[0]), _mm_set1_ps(weights[0]));
+                    value = _mm_add_ps(value, _mm_mul_ps(channels(taps[1]), _mm_set1_ps(weights[1])));
+                    value = _mm_add_ps(value, _mm_mul_ps(channels(taps[2]), _mm_set1_ps(weights[2])));
+                    value = _mm_add_ps(value, _mm_mul_ps(channels(taps[3]), _mm_set1_ps(weights[3])));
+                    if (detail::CH_R == 2) value = _mm_shuffle_ps(value, value, _MM_SHUFFLE(3, 0, 1, 2));
+                    const __m128i integers = _mm_cvttps_epi32(_mm_add_ps(value, _mm_set1_ps(.5f)));
+                    const __m128i words = _mm_packs_epi32(integers, zero);
+                    const uint32_t packed = uint32_t(_mm_cvtsi128_si32(_mm_packus_epi16(words, zero))) | 0xff000000u;
+                    std::memcpy(dst, &packed, sizeof(packed));
+#elif defined(AINO_CPU_NEON)
+                    uint32_t p0,p1,p2,p3;
+                    std::memcpy(&p0,taps[0],4); std::memcpy(&p1,taps[1],4);
+                    std::memcpy(&p2,taps[2],4); std::memcpy(&p3,taps[3],4);
+                    float32x4_t value = vmulq_n_f32(detail::neon_channels(p0),weights[0]);
+                    value = vaddq_f32(value,vmulq_n_f32(detail::neon_channels(p1),weights[1]));
+                    value = vaddq_f32(value,vmulq_n_f32(detail::neon_channels(p2),weights[2]));
+                    value = vaddq_f32(value,vmulq_n_f32(detail::neon_channels(p3),weights[3]));
+                    const uint32_t packed = detail::neon_pack(value,detail::CH_R == 2);
+                    std::memcpy(dst,&packed,4);
+#else
+                    const int channels[] = {detail::CH_R, detail::CH_G, detail::CH_B};
+                    for (int c = 0; c < 3; ++c) {
+                        dst[channels[c]] = uint8_t(taps[0][c] * weights[0] + taps[1][c] * weights[1]
+                            + taps[2][c] * weights[2] + taps[3][c] * weights[3] + .5f);
+                    }
+                    dst[detail::CH_A] = 255;
+#endif
+                } else {
+                    float alpha = 0, red = 0, green = 0, blue = 0;
+                    for (int i = 0; i < 4; ++i) {
+                        const float a = weights[i] * taps[i][3];
+                        alpha += a;
+                        red += a * taps[i][0];
+                        green += a * taps[i][1];
+                        blue += a * taps[i][2];
+                    }
+                    if (alpha > 0.f) {
+                        cv.blend(x, y, Color(uint8_t(red / alpha + .5f), uint8_t(green / alpha + .5f),
+                            uint8_t(blue / alpha + .5f), uint8_t(std::min(alpha + .5f, 255.f))), 1.f);
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    // Rotated scanlines can span thousands of pixels. Float accumulation loses
+    // subpixel phase at shallow angles, especially across alternating texels.
+    // Keep only this general mapping in double; the axis-aligned SIMD paths above
+    // retain their existing fast mapping and blending kernels.
+    const double precise_det = double(m.a) * m.d - double(m.b) * m.c;
+    const double precise_step_x = double(m.d) / impl->scale / precise_det;
+    const double precise_step_y = -double(m.b) / impl->scale / precise_det;
+    const double precise_u_scale = 1. / box.w, precise_v_scale = 1. / box.h;
+    const double base_x = (double(x0) + .5) / impl->scale - m.e;
+    for (int y = y0; y < y1; ++y) {
+        const double base_y = (double(y) + .5) / impl->scale - m.f;
+        double lx = (double(m.d) * base_x - double(m.c) * base_y) / precise_det;
+        double ly = (double(m.a) * base_y - double(m.b) * base_x) / precise_det;
+        for (int x = x0; x < x1; ++x) {
+            const double u = (lx - box.x) * precise_u_scale;
+            const double v = (ly - box.y) * precise_v_scale;
+            lx += precise_step_x;
+            ly += precise_step_y;
+            if (u < 0.f || u >= 1.f || v < 0.f || v >= 1.f) continue;
+
+            const double fx = std::max(0., std::min(double(last_x), u * image.width - .5));
+            const double fy = std::max(0., std::min(double(last_y), v * image.height - .5));
+            const int sx = int(fx), sy = int(fy);
+            const int sx1 = std::min(sx + 1, last_x), sy1 = std::min(sy + 1, last_y);
+            const float dx = float(fx - sx), dy = float(fy - sy);
+            const uint8_t* r0 = image.pixels.data() + size_t(sy) * stride_px;
+            const uint8_t* r1 = image.pixels.data() + size_t(sy1) * stride_px;
+            const uint8_t* p00 = r0 + size_t(sx) * 4u;
+            const uint8_t* p10 = r0 + size_t(sx1) * 4u;
+            const uint8_t* p01 = r1 + size_t(sx) * 4u;
+            const uint8_t* p11 = r1 + size_t(sx1) * 4u;
+
+            const float w00 = (1 - dx) * (1 - dy), w10 = dx * (1 - dy);
+            const float w01 = (1 - dx) * dy, w11 = dx * dy;
+
+            if (p00[3] == 255 && p10[3] == 255 && p01[3] == 255 && p11[3] == 255) {
+                cv.blend(x, y,
+                         Color(uint8_t(p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11 + .5f),
+                               uint8_t(p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11 + .5f),
+                               uint8_t(p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11 + .5f),
+                               255),
+                         1.f);
+                continue;
+            }
+
+            const float weights[4] = {w00, w10, w01, w11};
+            const uint8_t* taps[4] = {p00, p10, p01, p11};
+            float alpha = 0, red = 0, green = 0, blue = 0;
+            for (int i = 0; i < 4; ++i) {
+                const uint8_t* p = taps[i];
+                const float a = weights[i] * p[3];
+                alpha += a; red += a * p[0]; green += a * p[1]; blue += a * p[2];
+            }
+            if (alpha > 0) cv.blend(x, y, Color(uint8_t(red / alpha + .5f),
+                uint8_t(green / alpha + .5f), uint8_t(blue / alpha + .5f),
+                uint8_t(std::min(alpha + .5f, 255.f))), 1.f);
+        }
     }
 }
 
@@ -5339,13 +9540,14 @@ void Ui::stroke_rect(const Rect& r, const Color& c, float radius, float width) {
             detail::rrect_poly(impl, inner, std::max(radius - lw, 0.0f), tmp);
             pts.insert(pts.end(), tmp.begin(), tmp.end());
         }
-        detail::raster_poly(*impl->canvas, pts, c);
+        detail::raster_poly(impl->raster(), pts, c);
         return;
     }
     Rect p = impl->xf_phys(r);
     float rad = impl->xf_len(std::max(radius, 0.0f));
     rad = std::min(rad, std::min(p.w, p.h) * 0.5f);
-    detail::raster_rrect_stroke(*impl->canvas, p, c, rad, w, impl->theme.corner_smoothing);
+    if (impl->record_shape(detail::PaintOp::Stroke, p, c, rad, w, impl->theme.corner_smoothing)) return;
+    detail::raster_rrect_stroke(impl->raster(), p, c, rad, w, impl->theme.corner_smoothing);
 }
 
 void Ui::fill_rect_s(const Rect& r, const Color& c, float radius, float smooth) {
@@ -5353,7 +9555,9 @@ void Ui::fill_rect_s(const Rect& r, const Color& c, float radius, float smooth) 
     if (impl->prof_on) impl->pf_fill_px += uint64_t(std::max(r.w, 0.0f) * std::max(r.h, 0.0f) * impl->scale * impl->scale);
     if (impl->measure_on) { if (c.a != 0 && !r.empty()) impl->measure_add(r); return; }
     if (!impl->canvas || c.a == 0 || r.empty()) return;
-    detail::raster_rrect(*impl->canvas, impl->xf_phys(r), c,
+    if (impl->record_shape(detail::PaintOp::Rounded, impl->xf_phys(r), c, impl->xf_len(std::max(radius, 0.f)),
+                           0, smooth < 0 ? impl->theme.corner_smoothing : smooth)) return;
+    detail::raster_rrect(impl->raster(), impl->xf_phys(r), c,
                          impl->xf_len(std::max(radius, 0.0f)),
                          smooth < 0.0f ? impl->theme.corner_smoothing : smooth);
 }
@@ -5361,7 +9565,10 @@ void Ui::fill_rect_s(const Rect& r, const Color& c, float radius, float smooth) 
 void Ui::stroke_rect_s(const Rect& r, const Color& c, float radius, float width, float smooth) {
     if (impl->measure_on) { if (c.a != 0 && !r.empty()) impl->measure_add(r); return; }
     if (!impl->canvas || c.a == 0 || r.empty()) return;
-    detail::raster_rrect_stroke(*impl->canvas, impl->xf_phys(r), c,
+    if (impl->record_shape(detail::PaintOp::Stroke, impl->xf_phys(r), c,
+                           impl->xf_len(std::max(radius, 0.f)), std::max(impl->xf_len(width), .6f),
+                           smooth < 0 ? impl->theme.corner_smoothing : smooth)) return;
+    detail::raster_rrect_stroke(impl->raster(), impl->xf_phys(r), c,
                                 impl->xf_len(std::max(radius, 0.0f)),
                                 std::max(impl->xf_len(width), 0.6f),
                                 smooth < 0.0f ? impl->theme.corner_smoothing : smooth);
@@ -5372,12 +9579,15 @@ void Ui::inner_shadow(const Rect& r, const Color& c, float radius, float blur, f
     if (impl->measure_on) return;          // 内阴影不占布局
     if (!impl->canvas || c.a == 0 || r.empty()) return;
     (void)smooth;                          // 阴影带用纯圆弧求距离场，差值在亚像素级
-    detail::raster_rrect_inner(*impl->canvas, impl->xf_phys(r), impl->xf_len(std::max(radius, 0.0f)),
+    if (impl->record_shape(detail::PaintOp::Inner, impl->xf_phys(r), c, impl->xf_len(std::max(radius, 0.f)),
+                           impl->xf_len(std::max(blur, .01f)), impl->xf_len(dy))) return;
+    detail::raster_rrect_inner(impl->raster(), impl->xf_phys(r), impl->xf_len(std::max(radius, 0.0f)),
                                impl->xf_len(std::max(blur, 0.01f)), c, impl->xf_len(dy));
 }
 
 void Ui::fill_rect_grad(const Rect& r, const Color& top, const Color& bottom,
                                float radius, float smooth) {
+    detail::ProfTick _pt(&impl->pf_fill_us, &impl->pf_fill_n, impl->prof_on);
     if (impl->measure_on) { if (!r.empty()) impl->measure_add(r); return; }
     if (!impl->canvas || r.empty()) return;
     if (top.a == 0 && bottom.a == 0) return;
@@ -5385,7 +9595,9 @@ void Ui::fill_rect_grad(const Rect& r, const Color& top, const Color& bottom,
     detail::RowPaint rp;
     rp.c0 = top; rp.c1 = bottom; rp.grad = true;
     rp.y0 = p.y; rp.y1 = p.bottom();
-    detail::raster_rrect_paint(*impl->canvas, p, rp, impl->xf_len(std::max(radius, 0.0f)),
+    if (impl->record_shape(detail::PaintOp::Gradient, p, top, impl->xf_len(std::max(radius, 0.f)), 0,
+                           smooth < 0 ? impl->theme.corner_smoothing : smooth, bottom)) return;
+    detail::raster_rrect_paint(impl->raster(), p, rp, impl->xf_len(std::max(radius, 0.0f)),
                                smooth < 0.0f ? impl->theme.corner_smoothing : smooth);
 }
 
@@ -5398,10 +9610,7 @@ void Ui::stroke_rect_top(const Rect& r, const Color& c, float radius, float widt
     Rect inter = clip.intersect(r);
     if (inter.empty()) return;
     push_clip(inter);
-    detail::raster_rrect_stroke(*impl->canvas, impl->xf_phys(r), c,
-                                impl->xf_len(std::max(radius, 0.0f)),
-                                std::max(impl->xf_len(width), 0.6f),
-                                smooth < 0.0f ? impl->theme.corner_smoothing : smooth);
+    stroke_rect_s(r, c, radius, width, smooth);
     pop_clip();
 }
 
@@ -5414,7 +9623,8 @@ void Ui::fill_circle(float cx, float cy, float radius, const Color& c) {
     }
     if (!impl->canvas || c.a == 0) return;
     const Vec2 p = impl->xf_map(cx, cy);
-    detail::raster_circle(*impl->canvas, p.x, p.y, impl->xf_len(radius), c);
+    if (impl->record_shape(detail::PaintOp::Circle, {p.x, p.y, 0, 0}, c, impl->xf_len(radius), 0, 0)) return;
+    detail::raster_circle(impl->raster(), p.x, p.y, impl->xf_len(radius), c);
 }
 
 void Ui::fill_crescent(float cx, float cy, float radius,
@@ -5432,7 +9642,7 @@ void Ui::fill_crescent(float cx, float cy, float radius,
     if (!impl->canvas || c.a == 0) return;
     const Vec2 p = impl->xf_map(cx, cy);
     const Vec2 q = impl->xf_map(cut_cx, cut_cy);
-    detail::raster_crescent(*impl->canvas, p.x, p.y, impl->xf_len(radius),
+    detail::raster_crescent(impl->raster(), p.x, p.y, impl->xf_len(radius),
                             q.x, q.y, impl->xf_len(cut_radius), c);
 }
 
@@ -5449,10 +9659,13 @@ void Ui::draw_line(float x0, float y0, float x1, float y1, const Color& c, float
     if (!impl->canvas || c.a == 0) return;
     const Vec2 a = impl->xf_map(x0, y0);
     const Vec2 b = impl->xf_map(x1, y1);
-    detail::raster_line(*impl->canvas, a.x, a.y, b.x, b.y, c, impl->xf_len(width));
+    if (impl->record_shape(detail::PaintOp::Line, {a.x, a.y, b.x - a.x, b.y - a.y}, c, 0,
+                           std::max(.5f, impl->xf_len(width)), 0)) return;
+    detail::raster_line(impl->raster(), a.x, a.y, b.x, b.y, c, impl->xf_len(width));
 }
 
 void Ui::drop_shadow(const Rect& r, float radius, float blur, const Color& c, float dy) {
+    detail::ProfTick _pt(&impl->pf_shadow_us, &impl->pf_shadow_n, impl->prof_on);
     if (impl->measure_on) {
         if (c.a != 0) impl->measure_add(Rect(r.x - blur, r.y - blur + dy,
                                              r.w + blur * 2.0f, r.h + blur * 2.0f));
@@ -5461,7 +9674,9 @@ void Ui::drop_shadow(const Rect& r, float radius, float blur, const Color& c, fl
     if (!impl->canvas || c.a == 0) return;
     // 阴影走的是距离场，只吃轴对齐矩形。旋转时用包围盒 —— 形状不再是"跟着转"，
     // 但至少不会凭空消失（这一点在文档里写明了）。
-    detail::raster_shadow(*impl->canvas, impl->xf_phys(r), impl->xf_len(radius),
+    if (impl->record_shape(detail::PaintOp::Shadow, impl->xf_phys(r), c, impl->xf_len(radius),
+                           impl->xf_len(blur), impl->xf_len(dy))) return;
+    detail::raster_shadow(impl->raster(), impl->xf_phys(r), impl->xf_len(radius),
                           impl->xf_len(blur), c, impl->xf_len(dy));
 }
 
@@ -5469,11 +9684,12 @@ void Ui::drop_shadow(const Rect& r, float radius, float blur, const Color& c, fl
 //  背景模糊 / 玻璃面板
 // -----------------------------------------------------------------------------
 void Ui::backdrop_blur(const Rect& r, float radius, float blur) {
+    detail::ProfTick _pt(&impl->pf_blur_us, &impl->pf_blur_n, impl->prof_on);
     if (impl->measure_on) { if (!r.empty()) impl->measure_add(r); return; }
     if (!impl->canvas || r.empty() || blur < 0.8f) return;
     // 旋转时不做：模糊要按"屏幕空间的一块矩形"采样，跟着转就不是那块像素了。
     if (impl->xf_rotated()) return;
-    detail::blur_backdrop(*impl->canvas, impl->xf_phys(r), impl->xf_len(radius),
+    detail::blur_backdrop(impl->raster(), impl->xf_phys(r), impl->xf_len(radius),
                           impl->xf_len(blur));
 }
 
@@ -5509,37 +9725,54 @@ void Ui::glass(const Rect& r, float radius, const Style& st) {
                   th.corner_smoothing);
 }
 
-Rect GlassPanel::draw(Ui& ui, const Rect& bounds, float radius, const Style& st) {
-    const float min_x = -bounds.x;
-    const float max_x = ui.width() - bounds.right();
-    const float min_y = -bounds.y;
-    const float max_y = ui.height() - bounds.bottom();
-    if (max_x >= min_x) offset_x_ = std::max(min_x, std::min(offset_x_, max_x));
-    else offset_x_ = (ui.width() - bounds.w) * 0.5f - bounds.x;
-    if (max_y >= min_y) offset_y_ = std::max(min_y, std::min(offset_y_, max_y));
-    else offset_y_ = (ui.height() - bounds.h) * 0.5f - bounds.y;
+namespace detail {
+inline bool is_focused(Ui::Impl* im, uint64_t id);
+inline void paint_focus_ring(Ui& ui, const Rect& r, float radius, const Color& ring, bool for_text);
+}
 
+Rect GlassPanel::draw(Ui& ui, const Rect& bounds, float radius, const Style& st) {
+    const float min_x = -bounds.x, max_x = ui.width() - bounds.right();
+    const float min_y = -bounds.y, max_y = ui.height() - bounds.bottom();
+    auto constrain = [&] {
+        offset_x_ = max_x >= min_x ? std::max(min_x, std::min(offset_x_, max_x))
+                                   : (ui.width() - bounds.w) * 0.5f - bounds.x;
+        offset_y_ = max_y >= min_y ? std::max(min_y, std::min(offset_y_, max_y))
+                                   : (ui.height() - bounds.h) * 0.5f - bounds.y;
+    };
+    constrain();
     Rect panel = bounds.offset(offset_x_, offset_y_);
     const Rect drag_area(panel.x, panel.y, panel.w, std::min(panel.h, drag_height_));
+    const uint64_t id = ui.impl->widget_id("glasspanel", bounds, 0,
+        st.identity ? st.identity : uint64_t(reinterpret_cast<uintptr_t>(this)));
+    const bool enabled = !st.disabled && drag_height_ > 0.0f;
+    detail::interact(ui.impl, id, drag_area, enabled, false, true);
     const Input& input = ui.input();
-
-    if (input.pressed[0] && drag_area.contains(input.mouse)) {
+    const bool hovered = enabled && ui.hovered(drag_area);
+    if (input.pressed[0] && hovered) {
         dragging_ = true;
         drag_offset_x_ = input.mouse.x - panel.x;
         drag_offset_y_ = input.mouse.y - panel.y;
         ui.set_focus(nullptr);
     }
-    if (!input.down[0]) dragging_ = false;
+    if (!input.down[0] || !enabled) dragging_ = false;
     if (dragging_ && input.down[0]) {
         offset_x_ = input.mouse.x - drag_offset_x_ - bounds.x;
         offset_y_ = input.mouse.y - drag_offset_y_ - bounds.y;
-        panel = bounds.offset(offset_x_, offset_y_);
     }
-
-    // Keep the title strip attached to the effective panel bounds on every frame.
+    const Rect visible = ui.impl->clip_logic_on ? drag_area.intersect(ui.impl->clip_logic_cur) : drag_area;
+    const bool focused = !visible.empty() && detail::is_focused(ui.impl, id)
+        && !ui.impl->gate_blocked_here(visible);
+    if (focused) {
+        const Vec2 movement = detail::keyboard_move(input);
+        offset_x_ += movement.x;
+        offset_y_ += movement.y;
+    }
+    constrain();
+    panel = bounds.offset(offset_x_, offset_y_);
     const Rect effective_drag_area(panel.x, panel.y, panel.w, std::min(panel.h, drag_height_));
-    if (effective_drag_area.contains(input.mouse)) ui.set_cursor(Cursor::Hand);
+    if (dragging_ || (enabled && ui.hovered(effective_drag_area))) ui.set_cursor(Cursor::Hand);
     ui.glass(panel, radius, st);
+    if (focused) detail::paint_focus_ring(ui, panel, radius, ui.theme().focus_ring, false);
     return panel;
 }
 
@@ -5558,7 +9791,8 @@ float Ui::tween(uint64_t id, float target, float duration, Easing e) {
         tw.t = duration; tw.dur = duration; tw.e = e;
         return target;
     }
-    if (target != tw.to) {
+    const bool retargeted = target != tw.to;
+    if (retargeted) {
         // 从**当前显示值**重新起跑：目标中途改变不会跳变
         tw.from = impl->tween_now(tw);
         tw.to   = target;
@@ -5567,7 +9801,7 @@ float Ui::tween(uint64_t id, float target, float duration, Easing e) {
         tw.e    = e;
     }
     if (tw.t < tw.dur) {
-        tw.t += impl->dt;
+        tw.t += retargeted ? detail::transition_dt(impl->dt) : impl->dt;
         if (tw.t >= tw.dur) tw.t = tw.dur;
         repaint();                          // 只有还在跑才要帧
     }
@@ -5596,7 +9830,8 @@ Color Ui::tween_color(uint64_t id, const Color& target, float duration, Easing e
         ct.t = duration; ct.dur = duration; ct.e = e;
         return target;
     }
-    if (target.r != ct.to.r || target.g != ct.to.g || target.b != ct.to.b || target.a != ct.to.a) {
+    const bool retargeted = target.r != ct.to.r || target.g != ct.to.g || target.b != ct.to.b || target.a != ct.to.a;
+    if (retargeted) {
         const float k = ct.dur > 0.0001f ? clampf(ct.t / ct.dur, 0.0f, 1.0f) : 1.0f;
         const float ek = (ct.e ? ct.e : easing::out_cubic)(k);
         ct.from = Color(uint8_t(float(ct.from.r) + (float(ct.to.r) - float(ct.from.r)) * ek),
@@ -5609,7 +9844,7 @@ Color Ui::tween_color(uint64_t id, const Color& target, float duration, Easing e
         ct.e   = e;
     }
     if (ct.t < ct.dur) {
-        ct.t += impl->dt;
+        ct.t += retargeted ? detail::transition_dt(impl->dt) : impl->dt;
         if (ct.t >= ct.dur) ct.t = ct.dur;
         repaint();
     }
@@ -5731,7 +9966,7 @@ void Ui::draw_mono_text(const std::string& text, float x, float y_top, const Col
     }
     if (!impl->canvas || !impl->text || text.empty() || c.a == 0) return;
     const Rect clip = impl->effective_clip;     // w < 0 表示没裁
-    impl->text->draw_mono(*impl->canvas, text, impl->px(x), impl->px(y_top), impl->px(fs),
+    impl->paint_mono(text, impl->px(x), impl->px(y_top), impl->px(fs),
                           weight, c, clip);
 }
 
@@ -5881,10 +10116,18 @@ inline const std::vector<std::string>& wrap_layout(Ui::Impl* im, const std::stri
         return kOne;
     }
 
-    // 键里放地址而不是内容哈希：内容哈希要遍历整串（20 万字 ≈ 200µs/帧），
-    // 地址在调用方的 string 不扩容时是稳定的。命中后用 memcmp 兜底校验，
-    // 所以地址被复用（临时 string 落在同一个栈地址）也不会返回错的行。
-    uint64_t k = (uint64_t(reinterpret_cast<uintptr_t>(text.data())) >> 3) * 0x9E3779B97F4A7C15ull;
+    // 每帧重新构建的短标签没有稳定地址；长文只采样首、中、尾，避免整篇重复哈希。
+    uint64_t k = 1469598103934665603ull;
+    auto mix = [&](size_t begin, size_t n) {
+        for (size_t i = begin; i < begin + n; ++i)
+            k = (k ^ uint8_t(text[i])) * 1099511628211ull;
+    };
+    if (text.size() <= 192) mix(0, text.size());
+    else {
+        mix(0, 64);
+        mix(text.size() / 2 - 32, 64);
+        mix(text.size() - 64, 64);
+    }
     k ^= uint64_t(text.size()) * 0xC2B2AE3D27D4EB4Full;
     k ^= uint64_t(uint32_t(int(max_w * 4.0f + 0.5f))) * 1315423911u;
     k ^= (uint64_t(uint32_t(int(pfs * 4.0f + 0.5f))) << 32);
@@ -5950,13 +10193,13 @@ void Ui::draw_text(const std::string& text, const Rect& box, const Color& c, con
     const float fs = st.font_size > 0.0f ? st.font_size : impl->theme.font_size;
     const int weight = st.font_weight > 0 ? st.font_weight : 400;
     const float pfs = impl->px(fs) * tscale;      // 字体随变换缩放（不是把位图拉大）
-    const float lh = impl->text->line_height(pfs, weight);
     const Rect pb = impl->xf_phys(box);
 
     // 文字裁剪到自身布局区域，防止内容越过容器边界。
     Rect clip = impl->effective_clip;
     clip = clip.w >= 0.0f ? clip.intersect(pb) : pb;
     if (clip.w <= 0.0f || clip.h <= 0.0f) return;
+    const float lh = impl->text->line_height(pfs, weight);
 
     // 逻辑单位换算（旋转路径里按逻辑坐标定位，再映射中心点）
     const float inv = 1.0f / std::max(impl->scale * tscale, 0.0001f);
@@ -5985,14 +10228,14 @@ void Ui::draw_text(const std::string& text, const Rect& box, const Color& c, con
             if (st.align == Align::Center)     x = box.cx() - tw_log * 0.5f;
             else if (st.align == Align::Right) x = box.right() - tw_log;
             const Vec2 ctr = impl->xf_map(x + tw_log * 0.5f, y0 + step * float(i) + lh_log * 0.5f);
-            impl->text->draw_rot(*impl->canvas, ln, ctr.x, ctr.y, pfs, weight, c, clip, angle);
+            impl->text->draw_rot(impl->raster(), ln, ctr.x, ctr.y, pfs, weight, c, clip, angle);
         }
         return;
     }
 
-    // 无换行的单行文字直接测量、定位和绘制。
+    // 左对齐不依赖文字宽度；避免测量和绘制重复查询同一串字形。
     if (!st.wrap && text.find('\n') == std::string::npos) {
-        const float tw = impl->text->measure(text, pfs, weight);
+        const float tw = st.align == Align::Left ? 0.f : impl->text->measure(text, pfs, weight);
         float x = pb.x;
         if (st.align == Align::Center)     x = pb.cx() - tw * 0.5f;
         else if (st.align == Align::Right) x = pb.right() - tw;
@@ -6000,7 +10243,8 @@ void Ui::draw_text(const std::string& text, const Rect& box, const Color& c, con
         if (st.valign == VAlign::Middle)      y_top = pb.cy() - lh * 0.5f;
         else if (st.valign == VAlign::Top)    y_top = pb.y;
         else                                  y_top = pb.bottom() - lh;
-        impl->text->draw(*impl->canvas, text, x, y_top, pfs, weight, c, clip);
+        if (impl->record_text(text, x, y_top, pfs, weight, c, clip)) return;
+        impl->text->draw(impl->raster(), text, x, y_top, pfs, weight, c, clip);
         return;
     }
 
@@ -6027,11 +10271,12 @@ void Ui::draw_text(const std::string& text, const Rect& box, const Color& c, con
     for (int i = i0; i <= i1; ++i) {
         const std::string& ln = lines[size_t(i)];
         if (ln.empty()) continue;
-        const float tw = impl->text->measure(ln, pfs, weight);
+        const float tw = st.align == Align::Left ? 0.f : impl->text->measure(ln, pfs, weight);
         float x = pb.x;
         if (st.align == Align::Center)     x = pb.cx() - tw * 0.5f;
         else if (st.align == Align::Right) x = pb.right() - tw;
-        impl->text->draw(*impl->canvas, ln, x, y0 + step * float(i), pfs, weight, c, clip);
+        if (impl->record_text(ln, x, y0 + step * float(i), pfs, weight, c, clip)) continue;
+        impl->text->draw(impl->raster(), ln, x, y0 + step * float(i), pfs, weight, c, clip);
     }
 }
 
@@ -6318,12 +10563,40 @@ inline void paint_popup_chevrons(Ui& ui, const Rect& box, float pad, const Color
     ui.system_icon(SystemIcon::ChevronDown, Rect::centered(cx, cy + 3.6f, 8, 8), c);
 }
 
+inline void paint_focus_outline(Ui& ui, const Rect& r, float radius, const Color& ring, float outset) {
+    const Canvas* cv = ui.impl->canvas;
+    if (cv && !r.empty()) {
+        const Rect box = ui.impl->xf_phys(r);
+        const Rect outer = ui.impl->xf_phys(r.expand(outset));
+        const float left = float(cv->clipped ? cv->clip_x0 : 0);
+        const float top = float(cv->clipped ? cv->clip_y0 : 0);
+        const float right = float(cv->clipped ? cv->clip_x1 : cv->w);
+        const float bottom = float(cv->clipped ? cv->clip_y1 : cv->h);
+        float fraction = 1.0f;
+        // 主体完全离开时仍可能露出外环，此时保持原始几何，交由画布裁剪。
+        // 主体可见时按完整落入视口的轴收紧，一像素容差用于裁剪取整。
+        const bool visible = !box.intersect(Rect::from_ltrb(left, top, right, bottom)).empty();
+        if (visible && box.x >= left - 1.0f && box.right() <= right + 1.0f) {
+            if (box.x > outer.x) fraction = std::min(fraction, (box.x - left) / (box.x - outer.x));
+            if (outer.right() > box.right())
+                fraction = std::min(fraction, (right - box.right()) / (outer.right() - box.right()));
+        }
+        if (visible && box.y >= top - 1.0f && box.bottom() <= bottom + 1.0f) {
+            if (box.y > outer.y) fraction = std::min(fraction, (box.y - top) / (box.y - outer.y));
+            if (outer.bottom() > box.bottom())
+                fraction = std::min(fraction, (bottom - box.bottom()) / (outer.bottom() - box.bottom()));
+        }
+        const float max_inset = std::max(0.0f, std::min(r.w, r.h) * 0.5f - 0.5f);
+        outset = std::max(outset * fraction, -max_inset);
+    }
+    ui.stroke_rect(r.expand(outset), ring, std::max(0.0f, radius + outset), 3.0f);
+}
+
 // for_text = 文本类控件（点进去就有环，和系统一致）；其余控件只在键盘焦点时画。
 inline void paint_focus_ring(Ui& ui, const Rect& r, float radius, const Color& ring,
                              bool for_text = false) {
     if (!for_text && ui.impl->focus_by_mouse) return;
-    // 焦点环在控件外绘制，宽度 3pt，不占布局空间。
-    ui.stroke_rect(r.expand(2.0f), ring.scaled_alpha(0.85f), radius + 2.0f, 3.0f);
+    paint_focus_outline(ui, r, radius, ring.scaled_alpha(0.85f), 2.0f);
 }
 
 // 叠加色（th.fill3 / th.fill 这类自带 alpha 的"面"）按 t 淡入。
@@ -6348,9 +10621,7 @@ inline void paint_menu(Ui& ui, const Rect& list,
     // 菜单行使用中性色悬停高亮。
     const Color hover_bg = th.is_dark() ? Color::hex(0x141414) : Color::hex(0xE6E6E6);
     for (size_t i = 0; i < rects.size() && i < items.size(); ++i) {
-        const bool focused = !ui.impl->focus_by_mouse
-            && ui.impl->focus_id == ids[i];
-        const float t_h = animate_value(ui.impl, ids[i] * 83u + 1u, (hov[i] || focused) ? 1.0f : 0.0f, 20.0f);
+        const float t_h = animate_value(ui.impl, ids[i] * 83u + 1u, hov[i] ? 1.0f : 0.0f, 20.0f);
         if (t_h > 0.02f) ui.fill_rect_s(rects[i], hover_bg.scaled_alpha(t_h), 8.0f, 0.35f);
         const Color fg = th.label;
         const float left = rects[i].x + (show_check ? 24.0f : 10.0f);
@@ -6402,7 +10673,8 @@ inline void grab_focus(Ui::Impl* im, uint64_t id) {
     im->focus_id = id;
     im->focus_scope_id = im->state_scope_id;
     im->caret_blink = 0.0f;
-    im->focus_by_mouse = im->input.pressed[0] || im->input.pressed[1];
+    im->focus_by_mouse = im->input.pressed[0] || im->input.pressed[1]
+        || im->input.released[0] || im->input.released[1];
 }
 inline void drop_focus(Ui::Impl* im) {
     im->focus = nullptr; im->focus_id = 0; im->focus_scope_id = 0; im->paste.reset();
@@ -6412,6 +10684,135 @@ inline bool editor_focused(Ui::Impl* im, uint64_t id, bool enabled) {
     if (!is_focused(im, id)) return false;
     if (!enabled) { drop_focus(im); return false; }
     return true;
+}
+
+struct PopupChoice { int index = -1; bool dismissed = false; };
+inline uint64_t popup_item_id(uint64_t id, int index) {
+    return hash_combine(id, uint64_t(index) + 0x706f706974656dull);
+}
+
+// Frame-end popup hit testing uses window coordinates, outside a scroll parent's clip.
+struct PopupHitClip {
+    Ui::Impl* im;
+    Rect saved;
+    bool enabled;
+    PopupHitClip(Ui::Impl* impl, const Rect& viewport)
+        : im(impl), saved(impl->clip_logic_cur), enabled(impl->clip_logic_on) {
+        im->clip_logic_cur = viewport; im->clip_logic_on = true;
+    }
+    ~PopupHitClip() { im->clip_logic_cur = saved; im->clip_logic_on = enabled; }
+};
+
+// Only visible rows own frame data. Item IDs are independent of scrolling and
+// keyboard navigation always brings the focused row into the viewport.
+inline PopupChoice popup_choices(Ui& ui, uint64_t id, const Rect& anchor,
+                                 const std::vector<std::string>& items, float wanted_width,
+                                 float item_h, float fs, int selected, bool opened, uint64_t trigger_z,
+                                 const Rect* keep_open_area = nullptr) {
+    PopupChoice result;
+    if (items.empty()) return result;
+    auto* im = ui.impl;
+    const int count = int(items.size());
+    const float below = std::max(0.0f, ui.height() - anchor.bottom() - 8.0f);
+    const float above = std::max(0.0f, anchor.y - 8.0f);
+    const float desired_height = float(count) * item_h + 8.0f;
+    // Prefer the side that fits the whole menu; fitting a single row below must
+    // not collapse a short menu when there is ample room above the anchor.
+    const bool down = below >= desired_height || below >= above;
+    const float available = std::max(down ? below : above, item_h + 8.0f);
+    const int rows = std::max(1, std::min(count, int((available - 8.0f) / item_h)));
+    const float h = float(rows) * item_h + 8.0f;
+    const float w = std::min(wanted_width, std::max(1.0f, ui.width() - 8.0f));
+    const Rect list(clampf(anchor.x, 4.0f, std::max(4.0f, ui.width() - w - 4.0f)),
+        clampf(down ? anchor.bottom() + 4.0f : anchor.y - h - 4.0f,
+               4.0f, std::max(4.0f, ui.height() - h - 4.0f)), w, h);
+    float& saved_hi = im->flags[hash_combine(id, 0x706f706869ull)];
+    float& saved_first = im->flags[hash_combine(id, 0x706f706f6666ull)];
+    float& saved_rows = im->flags[hash_combine(id, 0x706f70726f7773ull)];
+    int hi = clampi(int(saved_hi), 0, count - 1);
+    int first = clampi(int(saved_first), 0, std::max(0, count - rows));
+    const int previous_first = first, previous_rows = int(saved_rows);
+    const auto item_id = [id](int i) { return popup_item_id(id, i); };
+    if (opened) { hi = clampi(selected, 0, count - 1); grab_focus(im, item_id(hi)); }
+    bool item_focus = is_focused(im, item_id(hi));
+    // Tab can focus a different visible row without going through arrow navigation.
+    for (int i = first; i < first + rows; ++i) if (is_focused(im, item_id(i))) {
+        hi = i; item_focus = true; break;
+    }
+    const Input& keys = im->input;
+    const bool navigate = item_focus || is_focused(im, id);
+    const bool keyboard_navigation = keys.key_hit(KEY_DOWN) || keys.key_hit(KEY_UP)
+        || keys.key_hit(KEY_HOME) || keys.key_hit(KEY_END)
+        || keys.key_hit(KEY_PAGEDOWN) || keys.key_hit(KEY_PAGEUP);
+    bool follow = opened;
+    if (navigate && !opened && keyboard_navigation) {
+        if (im->focus_by_mouse && !list.contains(keys.mouse))
+            hi = keys.key_hit(KEY_UP) ? count : -1;
+        hi = clampi(hi + keys.key_times(KEY_DOWN) - keys.key_times(KEY_UP), 0, count - 1);
+        if (keys.key_hit(KEY_HOME)) hi = 0;
+        if (keys.key_hit(KEY_END)) hi = count - 1;
+        if (keys.key_hit(KEY_PAGEDOWN)) hi = std::min(count - 1, hi + rows);
+        if (keys.key_hit(KEY_PAGEUP)) hi = std::max(0, hi - rows);
+        follow = true;
+        grab_focus(im, item_id(hi)); im->focus_by_mouse = false;
+        if (im->request_repaint) im->request_repaint();
+    }
+    if (follow) first = clampi(first, std::max(0, hi - rows + 1), std::min(hi, count - rows));
+    if (list.contains(keys.mouse) && !im->gate_blocked(Ui::Impl::Z_FRAME_END, keys.mouse.x, keys.mouse.y)
+        && std::fabs(keys.wheel) > .001f) {
+        first = clampi(first - int(std::round(keys.wheel * 3.0f)), 0, count - rows);
+    }
+    const bool pointer_navigation = !keyboard_navigation && (keys.mouse_delta.x != 0 || keys.mouse_delta.y != 0
+        || keys.pressed[0] || keys.pressed[1] || std::fabs(keys.wheel) > .001f);
+    if (navigate && pointer_navigation) im->focus_by_mouse = true;
+    std::vector<std::string> visible;
+    std::vector<Rect> rects;
+    std::vector<uint64_t> ids;
+    std::vector<uint8_t> hover;
+    visible.reserve(size_t(rows)); rects.reserve(size_t(rows)); ids.reserve(size_t(rows));
+    {
+        Ui::Impl::SeqFrameEnd layer(im);
+        PopupHitClip clip(im, list);
+        for (int r = 0; r < rows; ++r) {
+            const int i = first + r;
+            const Rect row(list.x + 4, list.y + 4 + float(r) * item_h, list.w - 8, item_h);
+            const uint64_t target = item_id(i);
+            if (opened || i < previous_first || i >= previous_first + previous_rows)
+                im->anim[target * 83u + 1u] = 0.0f;
+            const auto hit = interact(im, target, row, true);
+            visible.push_back(items[size_t(i)]); rects.push_back(row); ids.push_back(target);
+            hover.push_back(uint8_t(hit.hovered));
+            if (hit.hovered && pointer_navigation) {
+                hi = i; grab_focus(im, target); im->focus_by_mouse = true;
+            }
+            if (hit.hovered) ui.set_cursor(Cursor::Arrow);
+            if (hit.clicked) result.index = i;
+        }
+    }
+    // A keyboard candidate and a pointer hover are distinct. Moving the pointer
+    // takes over the highlight; merely retaining focus must not light the first row.
+    if (!im->focus_by_mouse) {
+        for (int r = 0; r < rows; ++r)
+            hover[size_t(r)] = uint8_t(is_focused(im, item_id(first + r)));
+    }
+    saved_hi = float(hi); saved_first = float(first); saved_rows = float(rows);
+    result.dismissed = keys.key_pressed[KEY_ESC]
+        || (!opened && (keys.pressed[0] || keys.pressed[1]) && !list.contains(keys.mouse)
+            && !anchor.contains(keys.mouse) && !(keep_open_area && keep_open_area->contains(keys.mouse)));
+    if (result.index < 0 && !result.dismissed) {
+        if (navigate) {
+            im->pointer_nav_next_focus = im->focus_id;
+            im->pointer_nav_next_scope = im->focus_scope_id;
+        }
+        im->gate_claim(anchor, trigger_z);
+        if (keep_open_area) im->gate_claim(*keep_open_area, trigger_z);
+        im->gate_claim(list, Ui::Impl::Z_FRAME_END);
+        ui.deferred([&ui, list, visible = std::move(visible), rects = std::move(rects),
+                     ids = std::move(ids), hover = std::move(hover), selected, first, fs] {
+            paint_menu(ui, list, visible, rects, ids, hover, selected - first, selected >= 0, fs);
+        });
+    }
+    return result;
 }
 
 // -----------------------------------------------------------------------------
@@ -6480,6 +10881,52 @@ inline void word_span(const std::vector<uint32_t>& cps, int at, int* a, int* b) 
 }
 
 enum : uint64_t { EDIT_TYPE = 1, EDIT_DELETE = 2, EDIT_OTHER = 3 };
+
+inline uint64_t ime_edit_history_kind(const std::vector<Input::TextEdit>& edits) {
+    if (edits.empty()) return EDIT_OTHER;
+    const auto kind = edits.front().kind;
+    for (const auto& edit : edits)
+        if (edit.kind != kind) return EDIT_OTHER;
+    return kind == Input::TextEdit::Commit ? EDIT_TYPE : EDIT_DELETE;
+}
+
+// All mutation positions refer to the current model, including when several
+// commands arrive in one frame. Byte splices avoid rebuilding the whole codepoint array.
+struct EditSelection {
+    int first, last;
+    bool any() const { return last > first; }
+};
+inline EditSelection edit_selection(const std::string& text, int& caret, int& anchor, int& count) {
+    count = utf8_count(text);
+    caret = clampi(caret, 0, count);
+    if (anchor >= 0) anchor = clampi(anchor, 0, count);
+    return {anchor < 0 ? caret : std::min(caret, anchor),
+            anchor < 0 ? caret : std::max(caret, anchor)};
+}
+inline EditSelection edit_selection_count(int count, int& caret, int& anchor) {
+    caret = clampi(caret, 0, count);
+    if (anchor >= 0)
+        anchor = clampi(anchor, 0, count);
+    return {anchor < 0 ? caret : std::min(caret, anchor), anchor < 0 ? caret : std::max(caret, anchor)};
+}
+inline void edit_erase(std::string& text, int first, int last, int& caret, int& anchor) {
+    const int count = utf8_count(text);
+    first = clampi(first, 0, count);
+    last = clampi(last, first, count);
+    const size_t begin = utf8_byte_offset(text, first), end = utf8_byte_offset(text, last);
+    text.erase(begin, end - begin);
+    caret = first;
+    anchor = -1;
+}
+inline void edit_insert(std::string& text, const std::string& inserted, int& caret, int& anchor) {
+    int count;
+    const auto selection = edit_selection(text, caret, anchor, count);
+    const size_t first = utf8_byte_offset(text, selection.first), last = utf8_byte_offset(text, selection.last);
+    const std::string valid = utf8_from_codepoints(utf8_codepoints(inserted));
+    text.replace(first, last - first, valid);
+    caret = selection.first + utf8_count(valid);
+    anchor = -1;
+}
 
 // 压一份"改动前"的快照。连续同类输入（0.7s 内）合并成一步 —— 否则打 20 个字
 // 要按 20 次 Ctrl+Z 才能退掉一句话，这是编辑器最让人烦的细节之一。
@@ -6851,7 +11298,7 @@ void Ui::code_block(const std::string& code, const Rect& box, const Style& st) {
 
         const std::string num = std::to_string(i + 1);
         const float nw = impl->text->measure_mono(num, pfs_s, 400) / impl->scale;
-        impl->text->draw_mono(*impl->canvas, num,
+        impl->paint_mono(num,
                               impl->px(box.x + gpad + num_w - 10.0f - nw), impl->px(ly),
                               pfs_s, 400, cc.gutter, clip);
 
@@ -6868,7 +11315,7 @@ void Ui::code_block(const std::string& code, const Rect& box, const Style& st) {
                 default: break;
             }
             if (x >= box.right() - 4.0f) break;      // 长行右侧直接断，不折行
-            impl->text->draw_mono(*impl->canvas, sg.text, impl->px(x), impl->px(ly),
+            impl->paint_mono(sg.text, impl->px(x), impl->px(ly),
                                   pfs, 400, c, clip);
             x += impl->text->measure_mono(sg.text, pfs, 400) / impl->scale;
         }
@@ -6971,7 +11418,10 @@ void Ui::progress_ring(float value, const Rect& box, const Style& st) {
         if (fraction <= 0) return;
         if (st.disabled) c = c.scaled_alpha(.45f);
         // 整段圆弧只混合一次，避免半透明轨道在短线接头处重复叠色。
-        detail::raster_arc(*impl->canvas, center.x, center.y, impl->xf_len(radius),
+        if (impl->record_shape(detail::PaintOp::Arc, {center.x, center.y, 0, 0}, c, impl->xf_len(radius),
+                               impl->xf_len(stroke), -1.57079633f + impl->xf_angle(), {}, {},
+                               fraction >= 1.f ? 0.f : 6.2831853f * fraction)) return;
+        detail::raster_arc(impl->raster(), center.x, center.y, impl->xf_len(radius),
                            impl->xf_len(stroke), c, -1.57079633f + impl->xf_angle(),
                            fraction >= 1.f ? 0.f : 6.2831853f * fraction, 1.f);
     };
@@ -7014,6 +11464,16 @@ bool Ui::button(const std::string& text, const Rect& box, const Style& st) {
 
     const float t_hover = detail::animate_value(impl, id * 31u + 1u, in.hovered ? 1.0f : 0.0f, 18.0f);
     const float t_press = detail::animate_value(impl, id * 31u + 2u, (in.held && in.hovered) ? 1.0f : 0.0f, 34.0f);
+
+    // Focus rings extend 3.5pt outside the box; explicit borders may extend
+    // farther. Cull the complete painted footprint, preserving focus changes.
+    const float outset = std::max(4.f, std::max(0.f, s.border_width) * .5f + 1.f);
+    if (!impl->measure_on && impl->canvas && impl->effective_clip.w >= 0 &&
+        impl->xf_phys(box.expand(outset)).intersect(impl->effective_clip).empty()) {
+        if (in.pressed)
+            detail::grab_focus(impl, id);
+        return in.clicked && enabled;
+    }
 
     detail::Skin sk = detail::make_skin(impl->theme, s, Style::Default, impl->theme.radius);
 
@@ -7088,7 +11548,8 @@ bool Ui::nav_item(const std::string& label, bool active, const Rect& box, const 
         impl->navigation_activated = 0;
     }
     if (in.hovered) set_cursor(Cursor::Arrow);
-    const float t_hover  = detail::animate_value(impl, id * 31u + 1u, (in.hovered && !active) ? 1.0f : 0.0f, 20.0f);
+    const float t_hover = detail::animate_value(impl, id * 31u + 1u,
+        (in.hovered && !active) ? 1.0f : 0.0f, 20.0f, th.fill3.a, 0.8f);
     const float t_active = detail::animate_state(impl, id * 31u + 2u, active ? 1.0f : 0.0f, 24.0f);
 
     // 选中底是 **r8**（kit `Item/Small/Selected` 的选中 Frame 是 178×24 r8，
@@ -7225,69 +11686,86 @@ bool Ui::input(std::string* value, const Rect& box, const Style& st) {
             }
         }
 
-        const bool edit_event = !kin.text_input.empty() || kin.key_hit(KEY_BACKSPACE) || kin.key_hit(KEY_DELETE)
+        const bool edit_event = !kin.text_input.empty() || !kin.text_edits.empty() || kin.key_hit(KEY_BACKSPACE) || kin.key_hit(KEY_DELETE)
             || kin.key_hit(KEY_ENTER) || kin.key_hit(KEY_TAB) || kin.ctrl_of('X') || kin.ctrl_of('V')
             || (impl->paste && impl->paste->id == id && impl->paste->ready);
         const std::string before_text = edit_event && !undone ? *value : std::string();
         const int caret0 = impl->caret, anchor0 = impl->sel_anchor;
         uint64_t edit_kind = detail::EDIT_OTHER;
+        if (!undone && !kin.ctrl() && impl->text_veto <= 0.0f &&
+            detail::apply_ime_edits(*value, impl->caret, impl->sel_anchor, kin.text_edits, false)) {
+            edit_kind = detail::ime_edit_history_kind(kin.text_edits);
+            changed = true;
+            impl->caret_blink = 0.0f;
+            n_cp = utf8_count(*value);
+        }
 
-        int sel_from = impl->sel_anchor >= 0 ? std::min(impl->caret, impl->sel_anchor) : impl->caret;
-        int sel_to   = impl->sel_anchor >= 0 ? std::max(impl->caret, impl->sel_anchor) : impl->caret;
-        bool has_sel = sel_to > sel_from;
+        int sel_from = 0, sel_to = 0;
+        bool has_sel = false;
+        bool selection_count_dirty = false;
+        auto refresh_selection = [&] {
+            if (selection_count_dirty) {
+                n_cp = utf8_count(*value);
+                selection_count_dirty = false;
+            }
+            const auto selection = detail::edit_selection_count(n_cp, impl->caret, impl->sel_anchor);
+            sel_from = selection.first;
+            sel_to = selection.last;
+            has_sel = selection.any();
+        };
+        refresh_selection();
 
         auto delete_selection = [&]() {
+            refresh_selection();
             if (!has_sel) return false;
-            std::vector<uint32_t> cps = utf8_codepoints(*value);
-            std::vector<uint32_t> keep;
-            keep.reserve(cps.size());
-            for (int i = 0; i < int(cps.size()); ++i)
-                if (i < sel_from || i >= sel_to) keep.push_back(cps[i]);
-            *value = utf8_from_codepoints(keep, 0, keep.size());
-            impl->caret = sel_from;
-            impl->sel_anchor = -1;
+            detail::edit_erase(*value, sel_from, sel_to, impl->caret, impl->sel_anchor);
+            selection_count_dirty = true;
+            refresh_selection();
             changed = true;
             return true;
         };
 
-        if (!undone && kin.key_hit(KEY_BACKSPACE)) {
+        for (int repeat = undone ? 0 : kin.key_times(KEY_BACKSPACE); repeat > 0; --repeat) {
+            refresh_selection();
             edit_kind = detail::EDIT_DELETE;
-            if (kin.ctrl_of(KEY_BACKSPACE) || kin.alt_of(KEY_BACKSPACE)) {
+            if ((kin.ctrl_of(KEY_BACKSPACE) || kin.alt_of(KEY_BACKSPACE) || kin.ctrl() || kin.alt()) && !has_sel) {
                 // Ctrl+Backspace：删到上一个词边界
                 const std::vector<uint32_t> cps = utf8_codepoints(*value);
                 const int to = impl->caret;
                 const int from = detail::word_left(cps, impl->caret);
                 if (has_sel || from < to) {
                     impl->sel_anchor = from;
-                    impl->caret = has_sel ? sel_to : to;
+                    impl->caret = to;
                     has_sel = true;
                     sel_from = from;
                     sel_to = impl->caret;
                     delete_selection();
                 }
             } else if (!delete_selection() && impl->caret > 0) {
-                std::vector<uint32_t> cps = utf8_codepoints(*value);
                 const int from = utf8_previous_grapheme(*value, impl->caret);
-                cps.erase(cps.begin() + from, cps.begin() + impl->caret);
-                *value = utf8_from_codepoints(cps, 0, cps.size());
-                impl->caret = from;
+                detail::edit_erase(*value, from, impl->caret, impl->caret, impl->sel_anchor);
+                selection_count_dirty = true;
                 changed = true;
             }
         }
-        if (!undone && kin.key_hit(KEY_DELETE)) {
+        for (int repeat = undone ? 0 : kin.key_times(KEY_DELETE); repeat > 0; --repeat) {
+            refresh_selection();
             edit_kind = detail::EDIT_DELETE;
             if (!delete_selection()) {
-                std::vector<uint32_t> cps = utf8_codepoints(*value);
-                const int to = utf8_next_grapheme(*value, impl->caret);
-                if (impl->caret < int(cps.size()) && to > impl->caret) {
-                    cps.erase(cps.begin() + impl->caret, cps.begin() + to);
-                    *value = utf8_from_codepoints(cps, 0, cps.size());
+                const int to = kin.ctrl_of(KEY_DELETE) || kin.alt_of(KEY_DELETE) || kin.ctrl() || kin.alt()
+                    ? detail::word_right(utf8_codepoints(*value), impl->caret)
+                    : utf8_next_grapheme(*value, impl->caret);
+                if (to > impl->caret) {
+                    detail::edit_erase(*value, impl->caret, to, impl->caret, impl->sel_anchor);
+                    selection_count_dirty = true;
                     changed = true;
                 }
             }
         }
+        refresh_selection();
         // ←/→：Ctrl 按词跳，Shift 扩选
-        if (!undone && kin.key_hit(KEY_LEFT)) {
+        for (int repeat = undone ? 0 : kin.key_times(KEY_LEFT); repeat > 0; --repeat) {
+            refresh_selection();
             if (!kin.shift()) {
                 impl->caret = has_sel ? sel_from
                                       : (kin.ctrl_of(KEY_LEFT) ? detail::word_left(utf8_codepoints(*value), impl->caret)
@@ -7300,7 +11778,8 @@ bool Ui::input(std::string* value, const Rect& box, const Style& st) {
             }
             impl->caret_blink = 0.0f;
         }
-        if (!undone && kin.key_hit(KEY_RIGHT)) {
+        for (int repeat = undone ? 0 : kin.key_times(KEY_RIGHT); repeat > 0; --repeat) {
+            refresh_selection();
             if (!kin.shift()) {
                 impl->caret = has_sel ? sel_to
                                       : (kin.ctrl_of(KEY_RIGHT) ? detail::word_right(utf8_codepoints(*value), impl->caret)
@@ -7323,6 +11802,8 @@ bool Ui::input(std::string* value, const Rect& box, const Style& st) {
             else impl->sel_anchor = -1;
             impl->caret = n_cp;
         }
+
+        refresh_selection();
 
         // 剪贴板。三条纪律：
         //  · impl->set_clipboard 可能为空（Ui 脱离 Window 使用时没人绑），
@@ -7353,12 +11834,9 @@ bool Ui::input(std::string* value, const Rect& box, const Style& st) {
             // 会把选区直接抹掉，什么都没换来。
             if (!filtered.empty()) {
                 edit_kind = detail::EDIT_OTHER;
-                delete_selection();
-                std::vector<uint32_t> cps = utf8_codepoints(*value);
-                std::vector<uint32_t> ins = utf8_codepoints(filtered);
-                cps.insert(cps.begin() + impl->caret, ins.begin(), ins.end());
-                *value = utf8_from_codepoints(cps, 0, cps.size());
-                impl->caret += int(ins.size());
+                detail::edit_insert(*value, filtered, impl->caret, impl->sel_anchor);
+                selection_count_dirty = true;
+                refresh_selection();
                 changed = true;
             }
         }
@@ -7373,12 +11851,9 @@ bool Ui::input(std::string* value, const Rect& box, const Style& st) {
             for (unsigned char ch : kin.text_input) if (ch >= 32 && ch != 127) filtered.push_back(char(ch));
             if (!filtered.empty()) {
                 edit_kind = detail::EDIT_TYPE;
-                delete_selection();
-                std::vector<uint32_t> cps = utf8_codepoints(*value);
-                std::vector<uint32_t> ins = utf8_codepoints(filtered);
-                cps.insert(cps.begin() + impl->caret, ins.begin(), ins.end());
-                *value = utf8_from_codepoints(cps, 0, cps.size());
-                impl->caret += int(ins.size());
+                detail::edit_insert(*value, filtered, impl->caret, impl->sel_anchor);
+                selection_count_dirty = true;
+                refresh_selection();
                 impl->caret_blink = 0.0f;
                 changed = true;
             }
@@ -7412,11 +11887,8 @@ bool Ui::input(std::string* value, const Rect& box, const Style& st) {
     if (t_hover > 0.01f && !focused) bd = bd.mix(th.label3, t_hover);
     float bw = st.border_width >= 0.0f ? st.border_width : 1.0f;
     if (bw > 0.0f) stroke_rect(box, bd, rad, bw);
-    // 焦点环：macOS 是**外面**一圈 3px 的强调色光晕，不是把边框染蓝变粗。
-    if (focused && !bare) {
-        // 焦点环使用低透明度强调色。
-        stroke_rect(box.outset(3.0f), th.focus_ring.scaled_alpha(0.5f), rad + 3.0f, 3.0f);
-    }
+    if (focused && !bare)
+        detail::paint_focus_outline(*this, box, rad, th.focus_ring.scaled_alpha(0.5f), 3.0f);
 
     // IME 预编辑串（拼音）。它不是 value 的一部分，所以单独量宽、单独画：
     // 画在 caret 处、带下划线，caret 顺延到它后面，看上去才是"字还没定"。
@@ -7661,7 +12133,7 @@ bool Ui::slider(float* value, float min_value, float max_value, const Rect& box,
     bool changed = false;
     float t = (max_value > min_value) ? detail::clampf((*value - min_value) / (max_value - min_value), 0.0f, 1.0f) : 0.0f;
 
-    if (impl->active == id && impl->input.down[0]) {
+    if (enabled && impl->active == id && impl->input.down[0]) {
         // 输入与绘制共用两端把手中心之间的轨道，点到可见端点就应得到 min/max。
         const float half = std::min(10.0f, box.w * 0.5f);
         float nt = detail::clampf((impl->input.mouse.x - box.x - half)
@@ -7669,6 +12141,19 @@ bool Ui::slider(float* value, float min_value, float max_value, const Rect& box,
         float nv = min_value + (max_value - min_value) * nt;
         if (std::fabs(nv - *value) > 1e-6f) { *value = nv; changed = true; }
         t = nt;
+    }
+
+    if (enabled && detail::is_focused(impl, id) && !impl->gate_blocked_here(box)
+        && !impl->input.ctrl() && !impl->input.alt() && !impl->input.super() && max_value > min_value) {
+        const Input& keys = impl->input;
+        float next = *value + (max_value - min_value) * (keys.shift() ? .1f : .01f)
+            * float(keys.key_times(KEY_RIGHT) + keys.key_times(KEY_UP)
+                    - keys.key_times(KEY_LEFT) - keys.key_times(KEY_DOWN));
+        if (keys.key_hit(KEY_HOME)) next = min_value;
+        if (keys.key_hit(KEY_END)) next = max_value;
+        next = detail::clampf(next, min_value, max_value);
+        if (next != *value) { *value = next; changed = true; repaint(); }
+        t = detail::clampf((*value - min_value) / (max_value - min_value), 0.0f, 1.0f);
     }
 
     // 滑杆轨道高 4px，把手为 20×16 胶囊；两端预留把手半宽。
@@ -7697,6 +12182,7 @@ bool Ui::slider(float* value, float min_value, float max_value, const Rect& box,
     fill_rect_s(knob_r_r, knob, kh * 0.5f, 0.0f);
     stroke_rect_s(knob_r_r, Color(0, 0, 0, 30), kh * 0.5f, 1.0f, 0.0f);
 
+    if (detail::is_focused(impl, id)) detail::paint_focus_ring(*this, knob_r_r, kh * .5f, th.focus_ring);
     if (in.pressed) detail::grab_focus(impl, id);
     return changed;
 }
@@ -7757,6 +12243,7 @@ bool Ui::tabs_impl(const std::vector<std::string>& labels, int* index, const Rec
         const float side = std::min(24.0f, std::min(inner.h, inner.w * 0.25f));
         viewport.w = std::max(0.0f, inner.w - side * 2.0f - 4.0f);
         const uint64_t offset_id = base_id * 47u + 3u, selection_id = base_id * 47u + 4u;
+        const uint64_t focus_id = base_id * 47u + 5u;
         const float max_offset = std::max(0.0f, total_w - viewport.w);
         offset = std::max(0.0f, std::min(impl->flags[offset_id], max_offset));
         const float selection = float(*index + 2);
@@ -7766,6 +12253,22 @@ bool Ui::tabs_impl(const std::vector<std::string>& labels, int* index, const Rec
             offset = std::min(start, std::max(offset, end - viewport.w));
         }
         impl->flags[selection_id] = selection;
+        if (!impl->measure_on) {
+            int focused_index = -1;
+            if (!st.disabled && !impl->focus_by_mouse) {
+                for (size_t i = 0; i < labels.size(); ++i) {
+                    const uint64_t id = impl->widget_id("tab", Rect(), 0, detail::hash_combine(base_id, uint64_t(i) + 1));
+                    if (detail::is_focused(impl, id)) { focused_index = int(i); break; }
+                }
+            }
+            const float focus = float(focused_index + 1);
+            if (focused_index >= 0 && impl->flags[focus_id] != focus) {
+                const float start = xs[size_t(focused_index)] - inner.x;
+                const float end = start + ws[size_t(focused_index)];
+                offset = std::min(start, std::max(offset, end - viewport.w));
+            }
+            impl->flags[focus_id] = focus;
+        }
         for (int direction : {-1, 1}) {
             const Rect arrow(inner.right() - side * (direction < 0 ? 2.0f : 1.0f),
                              inner.cy() - side * 0.5f, side, side);
@@ -7780,6 +12283,7 @@ bool Ui::tabs_impl(const std::vector<std::string>& labels, int* index, const Rec
     } else if (!pill) {
         impl->flags.erase(base_id * 47u + 3u);
         impl->flags.erase(base_id * 47u + 4u);
+        if (!impl->measure_on) impl->flags.erase(base_id * 47u + 5u);
     }
 
     if (pill) {
@@ -7790,6 +12294,9 @@ bool Ui::tabs_impl(const std::vector<std::string>& labels, int* index, const Rec
         fill_rect_s(container, container_bg, rad, 0.35f);
     }
 
+    Rect focused_tab;
+    float focused_radius = 0.0f;
+    bool focused_selected_pill = false;
     push_clip(viewport);
     for (size_t i = 0; i < labels.size(); ++i) {
         Rect item(xs[i] - offset, inner.y, ws[i], inner.h);
@@ -7797,7 +12304,8 @@ bool Ui::tabs_impl(const std::vector<std::string>& labels, int* index, const Rec
         const Rect close(item.right() - 6.0f - close_side, item.cy() - close_side * 0.5f, close_side, close_side);
         Rect hit = item;
         if (closable) hit.w = std::max(0.0f, close.x - item.x - 2.0f);
-        uint64_t id = impl->widget_id("tab", item, base_id + i, st.identity ? base_id + i : 0);
+        // Scrolling changes geometry, not the identity of a tab or its animation.
+        uint64_t id = impl->widget_id("tab", item, 0, detail::hash_combine(base_id, uint64_t(i) + 1));
         detail::Interact in = detail::interact(impl, id, hit, !st.disabled);
         if (in.hovered) set_cursor(Cursor::Arrow);
         if (in.clicked && *index != int(i)) { *index = int(i); changed = true; }
@@ -7816,16 +12324,18 @@ bool Ui::tabs_impl(const std::vector<std::string>& labels, int* index, const Rec
                 Color sel_bg = !st.border_color.is_none() ? st.border_color : th.tint;
                 sel_bg.a = uint8_t(float(sel_bg.a) * t_sel + 0.5f);
                 fill_rect_s(seg, sel_bg, sr, 0.35f);
-            } else if (t_hov > 0.02f) {
+            }
+            if (t_hov * (1.0f - t_sel) > 0.02f) {
                 // 悬停只浮一层 3%（参考资料 Idle 没有 hover 态，这层是给指针的反馈下限）
-                fill_rect_s(seg, th.fill4.scaled_alpha(t_hov), sr, 0.35f);
+                fill_rect_s(seg, th.fill4.scaled_alpha(t_hov * (1.0f - t_sel)), sr, 0.35f);
             }
         } else {
             // 标签栏：选中 = 3% 圆角底（参考资料 44×29 的 Item 就是 r6 + #00000008），
             // 悬停 = 同款更淡的一层。没有下划线、没有滑块。
             const Rect seg = item.inset(2.0f, 2.0f);
             if (t_sel > 0.02f) fill_rect_s(seg, th.fill4.scaled_alpha(t_sel), 6.0f, 0.35f);
-            else if (t_hov > 0.02f) fill_rect_s(seg, th.fill5.scaled_alpha(t_hov), 6.0f, 0.35f);
+            if (t_hov * (1.0f - t_sel) > 0.02f)
+                fill_rect_s(seg, th.fill5.scaled_alpha(t_hov * (1.0f - t_sel)), 6.0f, 0.35f);
         }
 
         Style ts;
@@ -7835,8 +12345,8 @@ bool Ui::tabs_impl(const std::vector<std::string>& labels, int* index, const Rec
         ts.valign = VAlign::Middle;
         // 分段控件与标签栏分别使用各自的选中及未选中标签色。
         Color c;
-        if (pill) c = (*index == int(i)) ? detail::on_color(th.tint) : th.label;
-        else      c = (*index == int(i)) ? th.label : th.label2;
+        if (pill) c = th.label.mix(detail::on_color(th.tint), t_sel);
+        else      c = th.label2.mix(th.label, t_sel);
         if (st.disabled) c.a = uint8_t(float(c.a) * 0.45f);
         Rect text_box = item;
         const Color dot = indicator(i);
@@ -7847,12 +12357,26 @@ bool Ui::tabs_impl(const std::vector<std::string>& labels, int* index, const Rec
         }
         if (closable) text_box.w = std::max(0.0f, text_box.w - 22.0f);
         draw_text(labels[i], text_box, c, ts);
+        if (detail::is_focused(impl, id) && !impl->focus_by_mouse) {
+            focused_tab = pill ? (segmented_control ? item : item.inset(2.0f, 2.0f))
+                               : hit.inset(2.0f, 2.0f);
+            focused_radius = pill ? std::min(focused_tab.h * 0.5f, rad) : 6.0f;
+            focused_selected_pill = pill && *index == int(i);
+        }
         if (closable) {
-            Style button_style = Style().ghost();
+            Style button_style = Style().ghost().id(detail::hash_combine(id, 0x636c6f7365ull));
             button_style.disabled = st.disabled;
             if (icon_button("", close, button_style)) *options.close_index = int(i);
             system_icon(SystemIcon::Close, close.inset(close_side * 0.28f),
                         th.label2.scaled_alpha(st.disabled ? 0.45f : 1.0f));
+        }
+    }
+    if (!focused_tab.empty()) {
+        detail::paint_focus_ring(*this, focused_tab, focused_radius, th.focus_ring);
+        if (focused_selected_pill) {
+            const Color selected = !st.border_color.is_none() ? st.border_color : th.tint;
+            stroke_rect(focused_tab.inset(2.0f), detail::on_color(selected).scaled_alpha(0.9f),
+                        std::max(0.0f, focused_radius - 2.0f), 1.0f);
         }
     }
     pop_clip();
@@ -7890,7 +12414,8 @@ bool Ui::select(const std::vector<std::string>& items, int* index, const Rect& b
 
     bool changed = false;
     bool opened_by_activation = false;
-    if (in.clicked || (!open && detail::is_focused(impl, id) && impl->input.key_hit(KEY_DOWN))) {
+    if (!enabled) { open = false; impl->flags[id] = 0.0f; }
+    if (in.clicked || (enabled && !open && detail::is_focused(impl, id) && impl->input.key_hit(KEY_DOWN))) {
         open = !open;
         opened_by_activation = open;
         impl->flags[id] = open ? 1.0f : 0.0f;
@@ -7929,93 +12454,16 @@ bool Ui::select(const std::vector<std::string>& items, int* index, const Rect& b
 
     if (detail::is_focused(impl, id)) detail::paint_focus_ring(*this, box, rad, th.focus_ring);
 
-    // --- 弹层 ---
     if (open) {
-        const float item_h = std::max(box.h, 24.0f);   // kit Menu/Height Medium = 24
-        const float list_h = item_h * float(items.size()) + 8.0f;
-        float ly = box.bottom() + 4.0f;
-        if (ly + list_h > height() - 4.0f) ly = std::max(4.0f, box.y - 4.0f - list_h);
-        Rect list(box.x, ly, box.w, list_h);
-
-        // 选择和返回值在本次调用内结算；帧末回调仅绘制，不持有调用方的局部指针。
-        const float pad = 4.0f;
-        std::vector<Rect>    rects(items.size());
-        std::vector<uint64_t> ids(items.size());
-        std::vector<uint8_t>  hov(items.size(), 0);
-        int clicked_index = -1;
-        {
-            Impl::SeqFrameEnd guard(impl);   // 视觉属于帧末层，序号也算帧末层
-            for (size_t i = 0; i < items.size(); ++i) {
-                rects[i] = Rect(list.x + pad, list.y + pad + item_h * float(i),
-                                list.w - pad * 2.0f, item_h);
-                ids[i] = impl->widget_id("select_item", rects[i], 0, st.identity ? id + i : 0);
-                detail::Interact ii = detail::interact(impl, ids[i], rects[i], true);
-                if (ii.hovered) { set_cursor(Cursor::Arrow); hov[i] = 1; }
-                if (ii.clicked) clicked_index = int(i);
-            }
-        }
-
-        const Input& kin = impl->input;
-        if (opened_by_activation) {
-            const int initial = detail::clampi(*index, 0, int(items.size()) - 1);
-            detail::grab_focus(impl, ids[size_t(initial)]);
-        }
-        float& keyboard_index = impl->flags[id * 53u + 3u];
-        int hi = detail::clampi(int(keyboard_index + 0.5f), 0, int(items.size()) - 1);
-        bool item_focused = false;
-        for (size_t i = 0; i < ids.size(); ++i) {
-            if (detail::is_focused(impl, ids[i])) { hi = int(i); item_focused = true; break; }
-        }
-        const bool trigger_focused = detail::is_focused(impl, id);
-        if (trigger_focused && kin.key_hit(KEY_DOWN) && !opened_by_activation) {
-            hi = detail::clampi(*index, 0, int(items.size()) - 1);
-            detail::grab_focus(impl, ids[size_t(hi)]);
-            item_focused = true;
-            repaint();
-        } else if (item_focused && kin.key_hit(KEY_DOWN) && !opened_by_activation) {
-            hi = std::min(hi + 1, int(items.size()) - 1);
-            detail::grab_focus(impl, ids[size_t(hi)]);
-            repaint();
-        } else if (item_focused && kin.key_hit(KEY_UP)) {
-            hi = std::max(hi - 1, 0);
-            detail::grab_focus(impl, ids[size_t(hi)]);
-            repaint();
-        }
-        keyboard_index = float(hi);
-        if (item_focused) hov[size_t(hi)] = 1;
-        const bool click_outside = (kin.pressed[0] || kin.pressed[1])
-                                && !list.contains(kin.mouse.x, kin.mouse.y)
-                                && !box.contains(kin.mouse.x, kin.mouse.y);
-
-        if (clicked_index >= 0) {
-            *index = clicked_index;
+        const auto choice = detail::popup_choices(*this, id, box, items, box.w,
+            std::max(box.h, 24.0f), fs, *index, opened_by_activation, z_first);
+        if (choice.index >= 0 || choice.dismissed) {
+            if (choice.index >= 0) { *index = choice.index; changed = true; }
             detail::grab_focus(impl, id);
             impl->flags[id] = 0.0f;
-            open = false;
-            changed = true;
             repaint();
-        } else if (click_outside) {
-            detail::grab_focus(impl, id);
-            impl->flags[id] = 0.0f;
-            open = false;
-            repaint();
-        }
-
-        // ---- 绘制：帧末，只画不判 ----
-        // 选中/点外部的那一帧不再画：状态已经变了，再画一遍旧弹层会多闪一帧。
-        // 同上：展开期间只有主体和下拉列表能接收点击。
-        // 触发器在普通层（它自己已经 interact 过），列表是帧末画的，层级取帧末基准。
-        if (clicked_index < 0 && !click_outside) {
-            impl->gate_claim(box, z_first);
-            impl->gate_claim(list, Impl::Z_FRAME_END);
-            const int sel_now = *index;
-            const std::vector<std::string> items_copy = items;
-            deferred([this, list, items_copy, rects, ids, hov, sel_now, fs]() {
-                detail::paint_menu(*this, list, items_copy, rects, ids, hov, sel_now, true, fs);
-            });
         }
     }
-
     return changed;
 }
 
@@ -8199,10 +12647,12 @@ bool Ui::search_field(std::string* value, const Rect& box, const Style& st) {
     if (s.pad_x < 0.0f)  s.pad_x  = 26.0f;                // 给放大镜让位
     const bool has_clear = !value->empty();
     const Rect cr(box.right() - box.h, box.y, box.h, box.h);
+    const uint64_t clear_id = impl->widget_id("searchclear", box, 0,
+        st.identity ? st.identity : uint64_t(reinterpret_cast<uintptr_t>(value)));
     detail::Interact ci;
     // 清除键与输入框重叠，必须先认领按下事件，避免被整个输入框的热区吞掉。
     if (has_clear)
-        ci = detail::interact(impl, impl->widget_id("searchclear", box, 0, st.identity ? st.identity : uint64_t(reinterpret_cast<uintptr_t>(value))), cr, !st.disabled);
+        ci = detail::interact(impl, clear_id, cr, !st.disabled);
     bool changed = input(value, box, s);
 
     // 禁用时放大镜跟着文字一起淡到 45%：只淡文字、图标还是满色的话，看着像
@@ -8224,10 +12674,14 @@ bool Ui::search_field(std::string* value, const Rect& box, const Style& st) {
             cross.a = uint8_t(float(cross.a) * dim);
         }
         detail::paint_clear_badge(*this, cr.cx(), cr.cy(), 7.0f, badge, cross);
+        if (detail::is_focused(impl, clear_id))
+            detail::paint_focus_ring(*this, Rect::centered(cr.cx(), cr.cy(), 14.0f, 14.0f), 7.0f, th.focus_ring);
         if (ci.clicked) {
             value->clear();
             impl->caret = 0;
             impl->sel_anchor = 0;
+            detail::grab_focus(impl, impl->widget_id("input", box, 0,
+                st.identity ? st.identity : uint64_t(reinterpret_cast<uintptr_t>(value))));
             changed = true;
             repaint();
         }
@@ -8311,24 +12765,13 @@ bool Ui::textarea(std::string* value, const Rect& box, const Style& st) {
     if (focused && impl->input.pressed[0] && !in.hovered) { detail::drop_focus(impl); focused = false; }
     if (in.pressed) { detail::grab_focus(impl, id); focused = true; }
 
-    auto split_lines = [](const std::string& s) {
-        std::vector<std::string> out;
-        std::string cur;
-        for (char ch : s) {
-            if (ch == '\n') { out.push_back(cur); cur.clear(); }
-            else cur.push_back(ch);
-        }
-        out.push_back(cur);            // 末尾的 '\n' 也算一个空行
-        return out;
-    };
-
     // ---- 切行 + 每行码点数 + 行首 caret 偏移 ----
     // 三者都只由全文决定，所以一起缓存：光标闪烁期间每帧都要重画，而大文档
     // 静止时内容一个字节都没变 —— 切一遍是 O(全文) 加每行一次分配，白付。
     //
     // 命中判据是**全文 memcmp**，不是长度或指针相等：程序改文本而长度不变
     // （替换、撤销到同长度）也能立刻发现，不会画出上一版的行。
-    // 64 KiB 以下不缓存：重建本身只要几十微秒，留一份副本不划算。
+    // 几 KiB 的多行文档也可能有数百行；滚动时复用切行结果，短输入仍走局部存储。
     std::vector<std::string> lines_local;
     std::vector<int> cps_local, base_local;
     const std::vector<std::string>* lines_p = &lines_local;
@@ -8339,37 +12782,62 @@ bool Ui::textarea(std::string* value, const Rect& box, const Style& st) {
     // 本帧布局持有缓存内 vector 的引用；超预算条目只能在使用结束后释放。
     detail::ScopeExit trim_text_cache([&] { if (discard_text_cache) impl->text_lines.erase(id); });
     static const size_t text_budget = detail::memory_budget_kib("AINO_TEXT_BUDGET", size_t(16u << 20));
-    if (value->size() >= size_t(64u << 10) && value->size() <= text_budget / 2) {
+    if (value->size() >= 1024 && value->size() <= text_budget / 2) {
         tc = &impl->text_lines[id]; tc->used = ++impl->text_lines_serial;
     } else impl->text_lines.erase(id);    // 缩回小文档后不再留着整篇副本
 
     // 重建（或重建后写回缓存）。原地赋值：下面所有 lambda 都按引用捕获
     // lines / cps_n / cp_base，重建后引用仍然有效。
     auto rebuild_lines = [&]() {
-        std::vector<std::string> nl = split_lines(*value);
-        std::vector<int> nc(nl.size()), nb(nl.size());
+        if (tc && tc->src == *value)
+            return;
+        auto& nl = tc ? tc->lines : lines_local;
+        auto& nc = tc ? tc->cps_n : cps_local;
+        auto& nb = tc ? tc->cp_base : base_local;
+        // Reuse line strings and index storage. Ordinary edits change one line;
+        // unchanged lines retain both their allocation and codepoint count.
+        size_t begin = 0, line = 0;
         int acc = 0;
-        for (size_t i = 0; i < nl.size(); ++i) {
-            nc[i] = utf8_count(nl[i]);
-            nb[i] = acc;
-            acc += nc[i] + 1;           // +1 吃掉换行符
+        for (;;) {
+            const size_t end = value->find('\n', begin);
+            const size_t length = (end == std::string::npos ? value->size() : end) - begin;
+            const bool added = line >= nl.size();
+            if (added) {
+                nl.emplace_back();
+                nc.push_back(0);
+                nb.push_back(0);
+            }
+            if (added || nl[line].size() != length || value->compare(begin, length, nl[line]) != 0) {
+                nl[line].assign(*value, begin, length);
+                nc[line] = utf8_count(nl[line]);
+            }
+            nb[line] = acc;
+            acc += nc[line] + 1;
+            ++line;
+            if (end == std::string::npos)
+                break;
+            begin = end + 1;
         }
+        nl.resize(line);
+        nc.resize(line);
+        nb.resize(line);
         if (tc) {
             tc->src = *value;
-            tc->lines = std::move(nl);
-            tc->cps_n = std::move(nc);
-            tc->cp_base = std::move(nb);
             if (tc->bytes() > text_budget) {
                 discard_text_cache = true;
-            } else impl->text_lines.trim_bytes(text_budget, id,
-                [](const Impl::TextLines& entry) { return entry.bytes(); },
-                [](const Impl::TextLines& entry) { return entry.used; });
-            // 数据搬进缓存后局部向量是空的，指针必须跟着改过去。
-            lines_p = &tc->lines; cps_p = &tc->cps_n; base_p = &tc->cp_base;
-        } else {
-            lines_local = std::move(nl);
-            cps_local = std::move(nc);
-            base_local = std::move(nb);
+            } else
+                impl->text_lines.trim_bytes(
+                    text_budget, id,
+                    [](const Impl::TextLines& entry) {
+                        return entry.bytes();
+                    },
+                    [](const Impl::TextLines& entry) {
+                        return entry.used;
+                    });
+            // 首次构建和后续编辑都复用拥有者的行缓存。
+            lines_p = &tc->lines;
+            cps_p = &tc->cps_n;
+            base_p = &tc->cp_base;
         }
     };
 
@@ -8399,19 +12867,23 @@ bool Ui::textarea(std::string* value, const Rect& box, const Style& st) {
         if (ln < 0 || ln >= int(lines.size())) return 0.0f;
         const int n = cps_n[size_t(ln)];
         if (col > n) col = n;
-        const std::vector<uint32_t> cps = utf8_codepoints(lines[size_t(ln)]);
-        return text_width(utf8_from_codepoints(cps, 0, size_t(col)), fs, 400);
+        if (col <= 0) return 0.0f;
+        const auto& line = lines[size_t(ln)];
+        if (col == n) return text_width(line, fs, 400);
+        return text_width(line.substr(0, detail::utf8_byte_offset(line, col)), fs, 400);
     };
 
     float& tscroll = impl->flags[id * 89u + 1u];
     const float view_h   = std::max(box.h - pady * 2.0f, 1.0f);
-    const float need_h   = lh * float(lines.size());
-    const float max_off  = std::max(0.0f, need_h - view_h);
+    float need_h   = lh * float(lines.size());
+    float max_off  = std::max(0.0f, need_h - view_h);
     int   n_cp     = cp_base.back() + cps_n.back();
 
-    if (max_off > 0.0f && in.hovered && std::fabs(impl->input.wheel) > 0.001f) {
-        tscroll = detail::clampf(tscroll - impl->input.wheel * 40.0f, 0.0f, max_off);
-        repaint();
+    // 触摸滑动时取消悬停，但仍按指针位置路由滚动；偏移在本帧绘制前生效。
+    if (max_off > 0.0f && enabled && pointer_available()
+        && box.contains(impl->input.mouse.x, impl->input.mouse.y)
+        && std::fabs(impl->input.wheel) > 0.001f) {
+        tscroll = impl->wheel_offset(id, tscroll, -impl->input.wheel * 40.0f, max_off);
     }
 
     if (focused) {
@@ -8467,37 +12939,48 @@ bool Ui::textarea(std::string* value, const Rect& box, const Style& st) {
             }
         }
 
-        const bool edit_event = !kin.text_input.empty() || kin.key_hit(KEY_BACKSPACE) || kin.key_hit(KEY_DELETE)
+        const bool edit_event = !kin.text_input.empty() || !kin.text_edits.empty() || kin.key_hit(KEY_BACKSPACE) || kin.key_hit(KEY_DELETE)
             || kin.key_hit(KEY_ENTER) || kin.key_hit(KEY_TAB) || kin.ctrl_of('X') || kin.ctrl_of('V')
             || (impl->paste && impl->paste->id == id && impl->paste->ready);
         const std::string before_text = edit_event && !undone ? *value : std::string();
         const int caret0 = impl->caret, anchor0 = impl->sel_anchor;
         uint64_t edit_kind = detail::EDIT_OTHER;
+        if (!undone && !kin.ctrl() && impl->text_veto <= 0.0f &&
+            detail::apply_ime_edits(*value, impl->caret, impl->sel_anchor, kin.text_edits, true)) {
+            edit_kind = detail::ime_edit_history_kind(kin.text_edits);
+            changed = true;
+            impl->caret_blink = 0.0f;
+            n_cp = utf8_count(*value);
+        }
 
-        int sel_from = impl->sel_anchor >= 0 ? std::min(impl->caret, impl->sel_anchor) : impl->caret;
-        int sel_to   = impl->sel_anchor >= 0 ? std::max(impl->caret, impl->sel_anchor) : impl->caret;
-        bool has_sel = sel_to > sel_from;
+        int sel_from = 0, sel_to = 0;
+        bool has_sel = false;
+        bool selection_count_dirty = false;
+        auto refresh_selection = [&] {
+            if (selection_count_dirty) {
+                n_cp = utf8_count(*value);
+                selection_count_dirty = false;
+            }
+            const auto selection = detail::edit_selection_count(n_cp, impl->caret, impl->sel_anchor);
+            sel_from = selection.first;
+            sel_to = selection.last;
+            has_sel = selection.any();
+        };
+        refresh_selection();
 
         auto delete_sel = [&]() -> bool {
+            refresh_selection();
             if (!has_sel) return false;
-            const std::vector<uint32_t> cps = utf8_codepoints(*value);
-            std::vector<uint32_t> keep;
-            keep.reserve(cps.size());
-            for (int i = 0; i < int(cps.size()); ++i)
-                if (i < sel_from || i >= sel_to) keep.push_back(cps[i]);
-            *value = utf8_from_codepoints(keep, 0, keep.size());
-            impl->caret = sel_from;
-            impl->sel_anchor = -1;
+            detail::edit_erase(*value, sel_from, sel_to, impl->caret, impl->sel_anchor);
+            selection_count_dirty = true;
+            refresh_selection();
             changed = true;
             return true;
         };
         auto insert_text = [&](const std::string& ins) {
-            delete_sel();
-            std::vector<uint32_t> cps = utf8_codepoints(*value);
-            const std::vector<uint32_t> add = utf8_codepoints(ins);
-            cps.insert(cps.begin() + impl->caret, add.begin(), add.end());
-            *value = utf8_from_codepoints(cps, 0, cps.size());
-            impl->caret += int(add.size());
+            detail::edit_insert(*value, ins, impl->caret, impl->sel_anchor);
+            selection_count_dirty = true;
+            refresh_selection();
             impl->caret_blink = 0.0f;
             changed = true;
         };
@@ -8512,40 +12995,44 @@ bool Ui::textarea(std::string* value, const Rect& box, const Style& st) {
             delete_sel();
         };
 
-        if (!undone && kin.key_hit(KEY_BACKSPACE)) {
+        for (int repeat = undone ? 0 : kin.key_times(KEY_BACKSPACE); repeat > 0; --repeat) {
+            refresh_selection();
             edit_kind = detail::EDIT_DELETE;
             if ((kin.ctrl_of(KEY_BACKSPACE) || kin.alt_of(KEY_BACKSPACE)) && !has_sel) {
                 delete_span(detail::word_left(utf8_codepoints(*value), impl->caret), impl->caret);
             } else if (!delete_sel() && impl->caret > 0) {
-                std::vector<uint32_t> cps = utf8_codepoints(*value);
                 const int from = utf8_previous_grapheme(*value, impl->caret);
-                cps.erase(cps.begin() + from, cps.begin() + impl->caret);
-                *value = utf8_from_codepoints(cps, 0, cps.size());
-                impl->caret = from;
+                detail::edit_erase(*value, from, impl->caret, impl->caret, impl->sel_anchor);
+                selection_count_dirty = true;
                 changed = true;
             }
         }
-        if (!undone && kin.key_hit(KEY_DELETE)) {
+        for (int repeat = undone ? 0 : kin.key_times(KEY_DELETE); repeat > 0; --repeat) {
+            refresh_selection();
             edit_kind = detail::EDIT_DELETE;
             if ((kin.ctrl_of(KEY_DELETE) || kin.alt_of(KEY_DELETE)) && !has_sel) {
                 delete_span(impl->caret, detail::word_right(utf8_codepoints(*value), impl->caret));
             } else if (!delete_sel()) {
-                std::vector<uint32_t> cps = utf8_codepoints(*value);
                 const int to = utf8_next_grapheme(*value, impl->caret);
-                if (impl->caret < int(cps.size()) && to > impl->caret) {
-                    cps.erase(cps.begin() + impl->caret, cps.begin() + to);
-                    *value = utf8_from_codepoints(cps, 0, cps.size());
+                if (to > impl->caret) {
+                    detail::edit_erase(*value, impl->caret, to, impl->caret, impl->sel_anchor);
+                    selection_count_dirty = true;
                     changed = true;
                 }
             }
         }
-        if (!undone && kin.key_hit(KEY_ENTER)) {
+        for (int repeat = undone ? 0 : kin.key_times(KEY_ENTER); repeat > 0; --repeat) {
             edit_kind = detail::EDIT_TYPE;
             insert_text(kin.ctrl() || kin.shift() ? "\n\n" : "\n");
         }
 
+        refresh_selection();
+        // Navigation in this frame must see lines after the preceding mutations.
+        if (changed) rebuild_lines();
+
         // ←/→：Ctrl 按词跳；Home/End：Ctrl 到文档首尾；Shift 一律扩选
-        if (!undone && kin.key_hit(KEY_LEFT)) {
+        for (int repeat = undone ? 0 : kin.key_times(KEY_LEFT); repeat > 0; --repeat) {
+            refresh_selection();
             if (!kin.shift()) {
                 impl->caret = has_sel ? sel_from
                                       : (kin.ctrl() ? detail::word_left(utf8_codepoints(*value), impl->caret)
@@ -8558,7 +13045,8 @@ bool Ui::textarea(std::string* value, const Rect& box, const Style& st) {
             }
             impl->caret_blink = 0.0f;
         }
-        if (!undone && kin.key_hit(KEY_RIGHT)) {
+        for (int repeat = undone ? 0 : kin.key_times(KEY_RIGHT); repeat > 0; --repeat) {
+            refresh_selection();
             if (!kin.shift()) {
                 impl->caret = has_sel ? sel_to
                                       : (kin.ctrl() ? detail::word_right(utf8_codepoints(*value), impl->caret)
@@ -8571,9 +13059,11 @@ bool Ui::textarea(std::string* value, const Rect& box, const Style& st) {
             }
             impl->caret_blink = 0.0f;
         }
-        if (!undone && (kin.key_hit(KEY_UP) || kin.key_hit(KEY_DOWN))) {
+        for (int repeat = undone ? 0 : std::max(kin.key_times(KEY_UP), kin.key_times(KEY_DOWN)); repeat > 0; --repeat) {
+            refresh_selection();
+            const int previous_caret = impl->caret;
             const std::pair<int, int> lc = to_linecol(impl->caret);
-            const int target = lc.first + (kin.key_pressed[KEY_UP] ? -1 : 1);
+            const int target = lc.first + (kin.key_hit(KEY_UP) ? -1 : 1);
             if (target >= 0 && target < int(lines.size())) {
                 // 上下移动保持"视觉列"，所以先量出当前行的像素横坐标再用它反查列
                 const float x = line_x(lc.first, lc.second);
@@ -8581,7 +13071,7 @@ bool Ui::textarea(std::string* value, const Rect& box, const Style& st) {
                 impl->caret = to_caret(target, col);
                 impl->caret_blink = 0.0f;
             }
-            if (kin.shift()) { if (impl->sel_anchor < 0) impl->sel_anchor = has_sel ? sel_from : impl->caret; }
+            if (kin.shift()) { if (impl->sel_anchor < 0) impl->sel_anchor = previous_caret; }
             else impl->sel_anchor = -1;
         }
         if (!undone && kin.key_hit(KEY_HOME)) {
@@ -8601,6 +13091,7 @@ bool Ui::textarea(std::string* value, const Rect& box, const Style& st) {
             }
             impl->caret_blink = 0.0f;
         }
+        refresh_selection();
         // 与单行 input 同一条纪律：可能没绑回调 → 必须判空；无选区不动剪贴板。
         if (!undone && kin.ctrl_of('C')) {
             if (has_sel && impl->try_set_clipboard) {
@@ -8642,8 +13133,17 @@ bool Ui::textarea(std::string* value, const Rect& box, const Style& st) {
         if (changed) rebuild_lines();
     }
 
-    // 光标行保持在视口内（先按光标位置调整，再统一夹到合法区间）
-    {
+    need_h = lh * float(lines.size());
+    max_off = std::max(0.0f, need_h - view_h);
+    // Explicit scrolling must not be undone by an idle caret, including another
+    // editor's caret. Follow only a focus transition, edit or caret-navigation event.
+    const Input& navigation = impl->input;
+    const bool follow_caret = focused && (changed || in.pressed
+        || impl->frame_start_focus.id != id || impl->frame_start_focus.scope != impl->state_scope_id
+        || navigation.key_hit(KEY_LEFT) || navigation.key_hit(KEY_RIGHT)
+        || navigation.key_hit(KEY_UP) || navigation.key_hit(KEY_DOWN)
+        || navigation.key_hit(KEY_HOME) || navigation.key_hit(KEY_END));
+    if (follow_caret) {
         const std::pair<int, int> lc = to_linecol(impl->caret);
         const float cy0 = lh * float(lc.first);
         const float cy1 = cy0 + lh;
@@ -8675,6 +13175,22 @@ bool Ui::textarea(std::string* value, const Rect& box, const Style& st) {
     ts.valign = VAlign::Top;
 
     push_clip(box);
+
+    auto* record = impl->recording;
+    if (record && !impl->measure_on && impl->clips.size() == 1
+        && box.w * box.h >= impl->width * impl->height * .5f) record->large_editor = true;
+    if (record && !impl->measure_on && impl->clips.size() == 1 && !composing && bg.a == 255
+        && !impl->xf_rotated() && impl->xf_scale() == 1.f
+        && (!focused || impl->sel_anchor < 0) && padx > rad + 2 && padx > bw + 2) {
+        record->editor = true;
+        record->first = record->ops.size();
+        record->viewport = impl->xf_phys(box);
+        // 左右避开圆角。中间直边只需避开描边与偏移 1pt、宽 1.8pt 的内阴影。
+        const float side = std::max({rad + 1, bw + 1, 4.f});
+        record->interior = impl->xf_phys(Rect::from_ltrb(box.x + side, box.y + std::max(bw, 2.8f),
+            box.right() - side, box.bottom() - std::max(bw, 1.f)));
+        record->scroll = impl->xf_len(tscroll);
+    } else record = nullptr;
 
     // 选区：按行画，跨行时每行一段，视觉上连续
     if (focused && impl->sel_anchor >= 0) {
@@ -8716,12 +13232,12 @@ bool Ui::textarea(std::string* value, const Rect& box, const Style& st) {
 
     size_t draw_from = 0;
     if (lh > 0.01f && tscroll > 0.0f)
-        draw_from = size_t(std::max(0.0f, std::floor(tscroll / lh)));
+        draw_from = size_t(std::max(0.0f, std::floor((tscroll - pady) / lh)));
     for (size_t i = draw_from; i < lines.size(); ++i) {
         const float y = box.y + pady + lh * float(i) - tscroll;
         if (y > box.bottom()) break;
         if (y + lh < box.y) continue;
-        const std::string text_line = (show_ph && i == 0) ? st.placeholder : lines[i];
+        const std::string& text_line = (show_ph && i == 0) ? st.placeholder : lines[i];
         if (composing && int(i) == comp_lc.first) {
             // 与 input 同理：正文前半 / 拼音（主色+下划线）/ 正文后半
             const std::vector<uint32_t> cps = utf8_codepoints(text_line);
@@ -8735,7 +13251,7 @@ bool Ui::textarea(std::string* value, const Rect& box, const Style& st) {
             fill_rect(Rect(bx + bw, y + lh * 0.78f, comp_w, 1.0f),
                       th.tint.with_alpha(170), 0.0f);
             draw_text(after, Rect(bx + bw + comp_w, y, std::max(box.w, 1.0f), lh), fg, ts);
-        } else {
+        } else if (text_line != "\r") {
             draw_text(text_line, Rect(box.x + padx, y, std::max(box.w - padx * 2.0f, 1.0f), lh), fg, ts);
         }
     }
@@ -8750,7 +13266,7 @@ bool Ui::textarea(std::string* value, const Rect& box, const Style& st) {
             if (cy + lh > box.y && cy < box.bottom())
                 fill_rect(Rect(cx, cy + lh * 0.06f, 1.4f, lh * 0.88f), th.label, 0.7f);
         }
-        impl->schedule_caret();
+        if (cy + lh > box.y && cy < box.bottom()) impl->schedule_caret();
         if (impl->ime_pos) {
             if (impl->ime_content_type) impl->ime_content_type(false, true);
             // 光标滚出可视区时把 IME 钉在最近的那一行，别让它飞到框外
@@ -8762,7 +13278,9 @@ bool Ui::textarea(std::string* value, const Rect& box, const Style& st) {
 
     pop_clip();
 
+    if (record) record->last = record->ops.size();
     if (focused) detail::paint_focus_ring(*this, box, rad, th.focus_ring, true);
+    if (record) record->after_ring = record->ops.size();
     return changed;
 }
 
@@ -8810,7 +13328,7 @@ bool Ui::rating(int* value, int max_stars, const Rect& box, const Style& st) {
         if (st.disabled) c.a = uint8_t(float(c.a) * 0.45f);
         const std::vector<Vec2> pts = detail::star_points(impl->px(sr.cx()), impl->px(sr.cy()),
                                                          5, impl->px(r_out), impl->px(r_in));
-        detail::raster_poly(*impl->canvas, pts, c);
+        detail::raster_poly(impl->raster(), pts, c);
 
         // 悬停时勾一圈细边，让"可点"这件事看得出来
         if (t_h > 0.01f && t < 0.9f) {
@@ -8818,9 +13336,11 @@ bool Ui::rating(int* value, int max_stars, const Rect& box, const Style& st) {
             for (size_t k = 0; k < pts.size(); ++k) {
                 const Vec2& p0 = pts[k];
                 const Vec2& p1 = pts[(k + 1) % pts.size()];
-                detail::raster_line(*impl->canvas, p0.x, p0.y, p1.x, p1.y, hc, impl->px(1.0f));
+                detail::raster_line(impl->raster(), p0.x, p0.y, p1.x, p1.y, hc, impl->px(1.0f));
             }
         }
+        if (detail::is_focused(impl, id))
+            detail::paint_focus_ring(*this, sr, std::min(5.0f, size * 0.25f), th.focus_ring);
     }
     return changed;
 }
@@ -8895,7 +13415,8 @@ void Ui::spinner(const Rect& box, const Style& st) {
     const float lw  = impl->px(std::max(1.5f, d * 0.12f));
 
     // 底环：整圈
-    detail::raster_arc(*impl->canvas, cx, cy, rad, lw, track, 0.0f, 0.0f, 1.0f);
+    if (!impl->record_shape(detail::PaintOp::Arc, {cx, cy, 0, 0}, track, rad, lw, 0))
+        detail::raster_arc(impl->raster(), cx, cy, rad, lw, track, 0.0f, 0.0f, 1.0f);
 
     float& ang = impl->phase[impl->widget_id("spinner_phase", box)];
     if (spin) {
@@ -8905,7 +13426,8 @@ void Ui::spinner(const Rect& box, const Style& st) {
     }
 
     // 拖尾环：头端满色，对面最暗但不是 0（留 14% 底，环始终连成完整一圈）。
-    detail::raster_ring_tail(*impl->canvas, cx, cy, rad, lw, arc, ang, 0.14f);
+    if (impl->record_shape(detail::PaintOp::Tail, {cx, cy, 0, 0}, arc, rad, lw, ang)) return;
+    detail::raster_ring_tail(impl->raster(), cx, cy, rad, lw, arc, ang, 0.14f);
 }
 
 // Alert 默认显示符号、标题和描述；显式背景或 Secondary 变体可绘制底面。标题使用标签色。
@@ -9165,7 +13687,7 @@ void Ui::sparkline(const std::vector<float>& values, const Rect& box, const Styl
         Color fc = line_c;
         fc.a = 30;
         if (st.disabled) fc.a = 14;
-        detail::raster_poly(*impl->canvas, area, fc);
+        detail::raster_poly(impl->raster(), area, fc);
     }
     for (size_t i = 1; i < pts.size(); ++i)
         draw_line(pts[i - 1].x / impl->scale, pts[i - 1].y / impl->scale,
@@ -9211,7 +13733,8 @@ void Ui::tooltip(const Rect& anchor, const std::string& text, const Style& st) {
     const uint64_t tid = impl->widget_id("tip", anchor, uint64_t(text.size() * 131u + 7u));
     float& since = impl->flags[tid * 7u + 5u];
     const Input& kin = impl->input;
-    if (!anchor.contains(kin.mouse.x, kin.mouse.y) || impl->gate_blocked_pointer()) {
+    if (!kin.pointer_hover || kin.touch_scrolling || !anchor.contains(kin.mouse.x, kin.mouse.y) || impl->clip_excludes(kin.mouse.x, kin.mouse.y)
+        || impl->gate_blocked_pointer()) {
         since = 0.0f;                 // 离开即重新计时，回来要再等一次
         return;
     }
@@ -9284,95 +13807,31 @@ bool Ui::menu(const std::string& label, const std::vector<std::string>& items,
     if (detail::is_focused(impl, id)) detail::paint_focus_ring(*this, box, rad, th.focus_ring);
     if (in.pressed) detail::grab_focus(impl, id);
     bool opened_by_activation = false;
-    if (in.clicked || (!open && detail::is_focused(impl, id) && impl->input.key_hit(KEY_DOWN))) {
+    if (!enabled) { open = false; impl->flags[id] = 0.0f; }
+    if (in.clicked || (enabled && !open && detail::is_focused(impl, id) && impl->input.key_hit(KEY_DOWN))) {
         open = !open;
         opened_by_activation = open;
         impl->flags[id] = open ? 1.0f : 0.0f;
         repaint();
     }
 
-    int chosen = -1;
-    bool closing = false;
     if (open && !items.empty()) {
-        const float item_h = std::max(box.h, 24.0f);   // kit Menu/Height Medium = 24
-        float list_w = box.w;
-        for (const auto& it : items) list_w = std::max(list_w, text_width(it, fs, 500) + 34.0f);
-        const float list_h = item_h * float(items.size()) + 8.0f;
-        float ly = box.bottom() + 4.0f;
-        if (ly + list_h > height() - 4.0f) ly = std::max(4.0f, box.y - 4.0f - list_h);
-        const Rect list(box.x, ly, list_w, list_h);
-
-        std::vector<Rect>    rects;
-        std::vector<uint64_t> ids;
-        std::vector<uint8_t> hov;
-        rects.reserve(items.size());
-        ids.reserve(items.size());
-        hov.reserve(items.size());
-        for (size_t i = 0; i < items.size(); ++i) {
-            const Rect r(list.x + 4.0f, list.y + 4.0f + item_h * float(i), list.w - 8.0f, item_h);
-            rects.push_back(r);
-            ids.push_back(impl->widget_id("menu_item", r, id + i, st.identity ? id + i : 0));
-            hov.push_back(0);
-        }
-        if (opened_by_activation) detail::grab_focus(impl, ids.front());
-
-        float& keyboard_index = impl->flags[id * 73u + 3u];
-        int hi = detail::clampi(int(keyboard_index + 0.5f), 0, int(items.size()) - 1);
-        const bool trigger_focused = detail::is_focused(impl, id);
-        bool item_focused = false;
-        for (size_t i = 0; i < ids.size(); ++i) {
-            if (detail::is_focused(impl, ids[i])) { hi = int(i); item_focused = true; break; }
-        }
-        if (!opened_by_activation && (trigger_focused || item_focused) && impl->input.key_hit(KEY_DOWN)) {
-            hi = trigger_focused ? 0 : std::min(hi + 1, int(items.size()) - 1);
-            detail::grab_focus(impl, ids[size_t(hi)]);
+        float list_width = box.w;
+        for (const auto& item : items) list_width = std::max(list_width, text_width(item, fs, 500) + 34.0f);
+        const auto choice = detail::popup_choices(*this, id, box, items, list_width,
+            std::max(box.h, 24.0f), fs, -1, opened_by_activation, z_first);
+        if (choice.index >= 0 || choice.dismissed) {
+            detail::grab_focus(impl, id);
+            impl->flags[id] = 0.0f;
             repaint();
-        } else if (item_focused && impl->input.key_hit(KEY_UP)) {
-            hi = std::max(hi - 1, 0);
-            detail::grab_focus(impl, ids[size_t(hi)]);
-            repaint();
+            if (choice.index >= 0) {
+                if (clicked_index) *clicked_index = choice.index;
+                return true;
+            }
         }
-        keyboard_index = float(hi);
-        {
-        Impl::SeqFrameEnd guard(impl);   // 项在帧内交互、帧末绘制，序号算帧末层
-        for (size_t i = 0; i < items.size(); ++i) {
-            detail::Interact ii = detail::interact(impl, ids[i], rects[i], true);
-            if (ii.hovered) { set_cursor(Cursor::Arrow); hov[i] = 1; }
-            if (ii.clicked) chosen = int(i);
-        }
-        }
-        if (item_focused) hov[size_t(hi)] = 1;
-        const bool inside_list = list.contains(impl->input.mouse.x, impl->input.mouse.y);
-        closing = impl->input.key_pressed[KEY_ESC] ||
-                  ((impl->input.pressed[0] || impl->input.pressed[1]) && !inside_list
-                   && !box.contains(impl->input.mouse.x, impl->input.mouse.y));
-
-        // 打开时把"触发器 + 下拉列表"登记为可交互区，其余地方全被闸门挡住。
-        // 触发器在普通层；列表帧末才画，层级用帧末基准（否则同帧后面画的控件会穿透）。
-        if (chosen < 0 && !closing) {
-            impl->gate_claim(box, z_first);
-            impl->gate_claim(list, Impl::Z_FRAME_END);
-            deferred([this, list, rects, ids, hov, items_copy = items, fs]() {
-                detail::paint_menu(*this, list, items_copy, rects, ids, hov, -1, false, fs);
-            });
-        }
-    }
-
-    if (chosen >= 0) {
-        if (clicked_index) *clicked_index = chosen;
-        detail::grab_focus(impl, id);
-        impl->flags[id] = 0.0f;
-        repaint();
-        return true;
-    }
-    if (closing) {
-        if (!items.empty()) detail::grab_focus(impl, id);
-        impl->flags[id] = 0.0f;
-        repaint();
     }
     return false;
 }
-
 // 菜单栏。和 menu() 的差别只有一条，但这条恰恰是桌面菜单栏的灵魂：
 // **点开一个之后，鼠标划到隔壁会自动切过去**（Web 上一堆库都做不到）。
 //
@@ -9397,6 +13856,8 @@ MenuPick Ui::menubar(const std::vector<std::string>& labels,
 
     // flags 里存「打开的是第几个 + 1」，0 表示全关（-1 也要能表示，所以不直接存下标）。
     int open_idx = int(impl->flags[bar_id]) - 1;
+    const int previous_open = open_idx;
+    if (!enabled) { open_idx = -1; impl->flags[bar_id] = 0.0f; }
 
     // --- 底板：默认 Ghost（透明），只留一条底边线，正好当菜单栏用 ---
     detail::Skin sk = detail::make_skin(th, st, Style::Ghost, rad);
@@ -9468,10 +13929,10 @@ MenuPick Ui::menubar(const std::vector<std::string>& labels,
     // --- 顶级项视觉 ---
     for (size_t i = 0; i < labels.size(); ++i) {
         const bool focused = detail::is_focused(impl, top_ids[i]);
-        const bool act = (int(i) == open_idx) || focused;
+        const bool act = (int(i) == open_idx) || (focused && !impl->focus_by_mouse);
         const float t = detail::animate_value(impl, bar_id * 97u + i, (hov[i] || act) ? 1.0f : 0.0f, 20.0f);
         if (t > 0.02f)
-            fill_rect(trg[i], th.fill3.mix(th.label.with_alpha(10), t * 0.3f),
+            fill_rect(trg[i], th.fill3.mix(th.label.with_alpha(10), 0.3f).scaled_alpha(t),
                       std::max(0.0f, rad - 4.0f));
         Style ts;
         ts.font_size = fs;
@@ -9489,99 +13950,31 @@ MenuPick Ui::menubar(const std::vector<std::string>& labels,
     // --- 下拉 ---
     if (open_idx >= 0 && open_idx < int(labels.size()) && open_idx < int(items.size())
         && !items[size_t(open_idx)].empty()) {
-        const std::vector<std::string>& src = items[size_t(open_idx)];
-        const float item_h = std::max(box.h, 24.0f);   // kit Menu/Height Medium = 24
-        float list_w = std::max(trg[size_t(open_idx)].w, 140.0f);
-        for (const auto& it : src) list_w = std::max(list_w, text_width(it, fs, 500) + 34.0f);
-        const float list_h = item_h * float(src.size()) + 8.0f;
-        float lx = trg[size_t(open_idx)].x;
-        if (lx + list_w > width() - 4.0f) lx = std::max(4.0f, width() - 4.0f - list_w);
-        const Rect list(lx, box.bottom() + 3.0f, list_w, list_h);
-
-
-        std::vector<Rect>     rects;
-        std::vector<uint64_t> ids;
-        std::vector<uint8_t>  lhov;
-        rects.reserve(src.size());
-        ids.reserve(src.size());
-        lhov.reserve(src.size());
-        for (size_t i = 0; i < src.size(); ++i) {
-            const Rect r(list.x + 4.0f, list.y + 4.0f + item_h * float(i), list.w - 8.0f, item_h);
-            rects.push_back(r);
-            ids.push_back(impl->widget_id("menubar_li", r, bar_id + i, st.identity ? bar_id + i : 0));
-            lhov.push_back(0);
-        }
-        for (size_t i = 0; i < ids.size(); ++i)
-            if (detail::is_focused(impl, ids[i])) lhov[i] = 1;
-        bool child_focused = false;
-        int hi = detail::clampi(int(impl->flags[bar_id * 97u + 3u] + 0.5f), 0,
-                                std::max(0, int(ids.size()) - 1));
-        for (size_t i = 0; i < ids.size(); ++i) {
-            if (detail::is_focused(impl, ids[i])) { hi = int(i); child_focused = true; break; }
-        }
-        if (focused_top == open_idx && impl->input.key_hit(KEY_DOWN)) {
-            hi = 0;
-            detail::grab_focus(impl, ids.front());
-            child_focused = true;
-            repaint();
-        } else if (child_focused && impl->input.key_hit(KEY_DOWN)) {
-            hi = std::min(hi + 1, int(ids.size()) - 1);
-            detail::grab_focus(impl, ids[size_t(hi)]);
-            repaint();
-        } else if (child_focused && impl->input.key_hit(KEY_UP)) {
-            hi = std::max(hi - 1, 0);
-            detail::grab_focus(impl, ids[size_t(hi)]);
-            repaint();
-        } else if (child_focused && impl->input.key_hit(KEY_RIGHT) && !labels.empty()) {
-            const int next = (open_idx + 1) % int(labels.size());
-            detail::grab_focus(impl, top_ids[size_t(next)]);
-            open_idx = next;
-            repaint();
-        } else if (child_focused && impl->input.key_hit(KEY_LEFT) && !labels.empty()) {
-            const int next = (open_idx + int(labels.size()) - 1) % int(labels.size());
-            detail::grab_focus(impl, top_ids[size_t(next)]);
-            open_idx = next;
-            repaint();
-        }
-        impl->flags[bar_id * 97u + 3u] = float(hi);
-        impl->flags[bar_id] = open_idx < 0 ? 0.0f : float(open_idx) + 1.0f;
-        if (child_focused || (focused_top == open_idx && impl->input.key_hit(KEY_DOWN)))
-            lhov[size_t(hi)] = 1;
-        int chosen = -1;
-        {
-        Impl::SeqFrameEnd guard(impl);  // 项在帧内交互、帧末绘制，序号算帧末层
-        for (size_t i = 0; i < rects.size(); ++i) {
-            detail::Interact ii = detail::interact(impl, ids[i], rects[i], true);
-            if (ii.hovered) { set_cursor(Cursor::Arrow); lhov[i] = 1; }
-            if (ii.clicked) chosen = int(i);
-        }
-        }
-        // 点菜单栏自己不算"点外面" —— 那是切换/收起，由上面的逻辑管。
-        const bool in_list = list.contains(impl->input.mouse.x, impl->input.mouse.y);
-        const bool in_bar  = box.contains(impl->input.mouse.x, impl->input.mouse.y);
-        const bool closing = (impl->input.key_pressed[KEY_ESC] && child_focused)
-                          || ((impl->input.pressed[0] || impl->input.pressed[1])
-                              && !in_list && !in_bar);
-
-        if (chosen < 0 && !closing) {
-            impl->gate_claim(box, z_first);
-            impl->gate_claim(list, Impl::Z_FRAME_END);
-            impl->gate_claim(trg[size_t(open_idx)], z_first);
-            deferred([this, list, rects, ids, lhov, litems = src, fs]() {
-                detail::paint_menu(*this, list, litems, rects, ids, lhov, -1, false, fs);
-            });
-        }
-
-        if (chosen >= 0) {
-            pick.menu = open_idx;
-            pick.item = chosen;
+        const uint64_t popup_id = detail::hash_combine(bar_id, uint64_t(open_idx) + 1);
+        const int old_hi = std::max(0, int(impl->flags[detail::hash_combine(popup_id, 0x706f706869ull)]));
+        const bool child_focused = detail::is_focused(impl, detail::popup_item_id(popup_id, old_hi));
+        if (child_focused && (impl->input.key_hit(KEY_LEFT) || impl->input.key_hit(KEY_RIGHT))) {
+            const int step = impl->input.key_hit(KEY_RIGHT) ? 1 : int(labels.size()) - 1;
+            open_idx = (open_idx + step) % int(labels.size());
             detail::grab_focus(impl, top_ids[size_t(open_idx)]);
-            impl->flags[bar_id] = 0.0f;
             repaint();
-        } else if (closing) {
-            detail::grab_focus(impl, top_ids[size_t(open_idx)]);
-            impl->flags[bar_id] = 0.0f;
-            repaint();
+        }
+        impl->flags[bar_id] = float(open_idx) + 1.0f;
+        if (open_idx < int(items.size()) && !items[size_t(open_idx)].empty()) {
+            const auto& src = items[size_t(open_idx)];
+            float list_w = std::max(trg[size_t(open_idx)].w, 140.0f);
+            for (const auto& it : src) list_w = std::max(list_w, text_width(it, fs, 500) + 34.0f);
+            const bool opened = previous_open != open_idx
+                || (focused_top == open_idx && impl->input.key_hit(KEY_DOWN));
+            const auto choice = detail::popup_choices(*this,
+                detail::hash_combine(bar_id, uint64_t(open_idx) + 1), trg[size_t(open_idx)],
+                src, list_w, std::max(box.h, 24.0f), fs, -1, opened, z_first, &box);
+            if (choice.index >= 0 || choice.dismissed) {
+                if (choice.index >= 0) { pick.menu = open_idx; pick.item = choice.index; }
+                detail::grab_focus(impl, top_ids[size_t(open_idx)]);
+                impl->flags[bar_id] = 0.0f;
+                repaint();
+            }
         }
     }
     return pick;
@@ -9779,8 +14172,8 @@ inline bool contains_ci(const std::string& hay, const std::string& needle) {
 // 返回 true = 本帧被点击。把视觉收在一处，是为了让三种用法的外观永远一致 ——
 // 复制三份最容易出的问题就是改了一处忘另外两处。
 inline bool group_cell(Ui& ui, Ui::Impl* im, uint64_t id, const Rect& r, const std::string& text,
-                       bool on, float fs, float outer_rad, const Style& st,
-                       bool selectable, bool divider) {
+                       bool on, float fs, const Style& st,
+                       bool selectable, bool divider, Rect& focused) {
     const Theme& th = im->theme;
     Interact in = interact(im, id, r, !st.disabled);
     if (in.hovered) ui.set_cursor(Cursor::Arrow);
@@ -9803,13 +14196,14 @@ inline bool group_cell(Ui& ui, Ui::Impl* im, uint64_t id, const Rect& r, const s
     const Color pill = th.is_dark() ? Color::hex(0x3A3A3A) : Color::hex(0xE6E6E6);
     if (t_on > 0.01f) {
         ui.fill_rect_s(inner, pill.scaled_alpha(t_on), ir, 0.35f);
-    } else if (t_h > 0.01f) {
-        ui.fill_rect(inner, th.fill4.scaled_alpha(t_h * 0.7f), ir);
+    }
+    if (t_h * (1.0f - t_on) > 0.01f) {
+        ui.fill_rect(inner, th.fill4.scaled_alpha(t_h * (1.0f - t_on) * 0.7f), ir);
     }
 
     // 有选中语义的组：选中项 85%，其余 50%（参考资料 Segmented 就是这样分级的）；
     // 一次性动作的按钮组没有"选中"，所有标签都是主标签色。
-    Color fg = !selectable ? th.label : (on ? th.label : th.label2);
+    Color fg = !selectable ? th.label : th.label2.mix(th.label, t_on);
     if (st.disabled) fg.a = uint8_t(float(fg.a) * 0.45f);
     Style ts;
     ts.font_size = fs;
@@ -9818,7 +14212,7 @@ inline bool group_cell(Ui& ui, Ui::Impl* im, uint64_t id, const Rect& r, const s
     ts.valign = VAlign::Middle;
     ui.draw_text(text, r, fg, ts);
 
-    if (is_focused(im, id)) paint_focus_ring(ui, r, outer_rad, th.focus_ring);
+    if (is_focused(im, id) && !im->focus_by_mouse) focused = r;
     return in.clicked;
 }
 
@@ -9840,18 +14234,18 @@ bool Ui::toggle_button(const std::string& label, bool* value, const Rect& box, c
     if (in.hovered) set_cursor(Cursor::Arrow);
     if (in.pressed) detail::grab_focus(impl, id);
 
-    const float t_on = detail::animate_state(impl, id * 97u + 1u, *value ? 1.0f : 0.0f, 22.0f);
-    const float t_h  = detail::animate_value(impl, id * 97u + 2u, in.hovered ? 1.0f : 0.0f, 18.0f);
-
     bool changed = false;
     if (in.clicked) { *value = !*value; changed = true; repaint(); }
+
+    const float t_on = detail::animate_state(impl, id * 97u + 1u, *value ? 1.0f : 0.0f, 22.0f);
+    const float t_h  = detail::animate_value(impl, id * 97u + 2u, in.hovered ? 1.0f : 0.0f, 18.0f);
 
     Color bg = st.bg;
     if (t_on > 0.01f) {
         bg = th.tint;
         bg.a = uint8_t(56.0f * t_on + 0.5f);       // ~22%
     } else if (t_h > 0.01f) {
-        bg = detail::fade(th.fill, t_h);
+        bg = detail::fade(th.fill, t_h * (1.0f - t_on));
     }
     if (bg.a > 0) fill_rect_s(box, bg, rad, 0.35f);
     if (st.border_width > 0.0f) stroke_rect(box, th.separator, rad, st.border_width);
@@ -9886,6 +14280,7 @@ bool Ui::toggle_group(const std::vector<std::string>& items, int* index,
     fill_rect(box, !st.bg.is_none() ? st.bg : th.track_well(), rad);
 
     bool changed = false;
+    Rect focused;
     for (int i = 0; i < n; ++i) {
         const Rect r(box.x + iw * float(i), box.y, iw, box.h);
         const uint64_t id = impl->widget_id("tg_item", r, base + uint64_t(i), st.identity ? base + uint64_t(i) : 0);
@@ -9893,12 +14288,13 @@ bool Ui::toggle_group(const std::vector<std::string>& items, int* index,
         // 分隔线只在两侧都没选中时画：参考资料 kit 的 Separator 会被 Selected 段整块盖住
         const bool div = i > 0 && !on && !(*index == i - 1);
         if (detail::group_cell(*this, impl, id, r, items[size_t(i)], on,
-                               fs, rad, st, true, div)) {
+                               fs, st, true, div, focused)) {
             *index = (*index == i) ? -1 : i;
             changed = true;
             repaint();
         }
     }
+    if (!focused.empty()) detail::paint_focus_ring(*this, focused, rad, th.focus_ring);
     return changed;
 }
 
@@ -9916,18 +14312,20 @@ bool Ui::toggle_group_multi(const std::vector<std::string>& items, std::uint32_t
     fill_rect(box, !st.bg.is_none() ? st.bg : th.track_well(), rad);
 
     bool changed = false;
+    Rect focused;
     for (int i = 0; i < n; ++i) {
         const Rect r(box.x + iw * float(i), box.y, iw, box.h);
         const uint64_t id = impl->widget_id("tgm_item", r, base + uint64_t(i), st.identity ? base + uint64_t(i) : 0);
         const bool on = ((*mask >> i) & 1u) != 0u;
         const bool prev_on = i > 0 && (((*mask >> (i - 1)) & 1u) != 0u);
         if (detail::group_cell(*this, impl, id, r, items[size_t(i)], on,
-                               fs, rad, st, true, i > 0 && !on && !prev_on)) {
+                               fs, st, true, i > 0 && !on && !prev_on, focused)) {
             *mask ^= (1u << i);
             changed = true;
             repaint();
         }
     }
+    if (!focused.empty()) detail::paint_focus_ring(*this, focused, rad, th.focus_ring);
     return changed;
 }
 
@@ -9947,16 +14345,18 @@ bool Ui::button_group(const std::vector<std::string>& items, int* clicked_index,
     fill_rect_s(box, !st.bg.is_none() ? st.bg : th.track_well(), rad, 0.35f);
 
     bool clicked = false;
+    Rect focused;
     for (int i = 0; i < n; ++i) {
         const Rect r(box.x + iw * float(i), box.y, iw, box.h);
         const uint64_t id = impl->widget_id("bg_item", r, base + uint64_t(i), st.identity ? base + uint64_t(i) : 0);
         if (detail::group_cell(*this, impl, id, r, items[size_t(i)], false,
-                               fs, rad, st, false, i > 0)) {
+                               fs, st, false, i > 0, focused)) {
             if (clicked_index) *clicked_index = i;
             clicked = true;
             repaint();
         }
     }
+    if (!focused.empty()) detail::paint_focus_ring(*this, focused, rad, th.focus_ring);
     return clicked;
 }
 
@@ -10059,7 +14459,7 @@ bool Ui::input_otp(std::string* value, int length, const Rect& box, const Style&
 
     // 当前格存在 flags 里：必须夹住，length 改小以后旧值会越界。
     float& cur_f = impl->flags[id * 103u + 1u];
-    int cur = detail::clampi(int(cur_f + 0.5f), 0, int(value->size()));
+    int cur = detail::clampi(int(cur_f + 0.5f), 0, std::min(length, int(value->size())));
 
     detail::Interact in = detail::interact(impl, id, box, !st.disabled);
     bool focused = detail::editor_focused(impl, id, !st.disabled);
@@ -10074,22 +14474,32 @@ bool Ui::input_otp(std::string* value, int length, const Rect& box, const Style&
 
     if (focused) {
         const Input& kin = impl->input;
-        // 只收数字：粘贴 "12a3" 也只吃 1、2、3
-        for (char ch : kin.text_input) {
-            if (ch < '0' || ch > '9') continue;
-            if (cur < int(value->size())) (*value)[size_t(cur)] = ch;
-            else if (cur < length)        value->push_back(ch);
-            else break;
-            ++cur;
-            changed = true;
-        }
-        if (kin.key_hit(KEY_BACKSPACE) && cur > 0) {
+        auto insert_digits = [&](const std::string& text) {
+            for (char ch : text) {
+                if (ch < '0' || ch > '9') continue;
+                if (cur >= length) break;
+                if (cur < int(value->size())) (*value)[size_t(cur)] = ch;
+                else value->push_back(ch);
+                ++cur;
+                changed = true;
+            }
+        };
+        // Share the editor's late-paste validation, including cursor/model changes.
+        impl->caret = cur; impl->sel_anchor = -1;
+        if (kin.ctrl_of('V') || (impl->paste && impl->paste->id == id && impl->paste->ready))
+            insert_digits(impl->paste_text(id, *value, kin.ctrl_of('V')));
+        if (!kin.ctrl() && !kin.super() && impl->text_veto <= 0) insert_digits(kin.text_input);
+        for (int repeat = kin.key_times(KEY_BACKSPACE); repeat > 0 && cur > 0; --repeat) {
             --cur;
             if (cur < int(value->size())) value->erase(size_t(cur), 1);
             changed = true;
         }
-        if (kin.key_hit(KEY_LEFT) && cur > 0) --cur;
-        if (kin.key_hit(KEY_RIGHT) && cur < int(value->size())) ++cur;
+        cur = detail::clampi(cur + kin.key_times(KEY_RIGHT) - kin.key_times(KEY_LEFT),
+                            0, std::min(length, int(value->size())));
+        if (kin.key_hit(KEY_HOME)) cur = 0;
+        if (kin.key_hit(KEY_END)) cur = std::min(length, int(value->size()));
+        if (kin.key_pressed[KEY_ESC]) { detail::drop_focus(impl); focused = false; }
+        impl->caret = cur;
         if (changed) { repaint(); impl->caret_blink = 0.0f; }
     }
     if (cur > int(value->size())) cur = int(value->size());
@@ -10097,7 +14507,7 @@ bool Ui::input_otp(std::string* value, int length, const Rect& box, const Style&
 
     for (int i = 0; i < length; ++i) {
         const Rect r(x0 + (cell + gap) * float(i), cy, cell, cell);
-        const bool active = focused && i == cur;
+        const bool active = focused && i == std::min(cur, length - 1);
         fill_rect(r, !st.bg.is_none() ? st.bg : th.window_bg, rad);
         stroke_rect(r, active ? th.focus_ring : th.input_border, rad, active ? 1.6f : 1.0f);
 
@@ -10114,6 +14524,7 @@ bool Ui::input_otp(std::string* value, int length, const Rect& box, const Style&
             // 空格子里的插入点：一闪一闪太费帧，做成静止的竖线
             fill_rect(Rect(r.cx() - 0.75f, r.y + r.h * 0.28f, 1.5f, r.h * 0.44f), fg, 0.0f);
         }
+        if (active) detail::paint_focus_ring(*this, r, rad, th.focus_ring, true);
     }
     return changed;
 }
@@ -10340,7 +14751,8 @@ bool Ui::pagination(int* page, int total_pages, const Rect& box, const Style& st
         }
 
         const uint64_t id = impl->widget_id("pg", r, base + uint64_t(i), st.identity ? base + uint64_t(i) : 0);
-        detail::Interact in = detail::interact(impl, id, r, !st.disabled);
+        const bool available = !st.disabled && (s >= 0 || (s == -1 ? cur > 0 : cur < total - 1));
+        detail::Interact in = detail::interact(impl, id, r, available);
         if (in.hovered) set_cursor(Cursor::Arrow);
         if (in.pressed) detail::grab_focus(impl, id);
 
@@ -10362,11 +14774,10 @@ bool Ui::pagination(int* page, int total_pages, const Rect& box, const Style& st
         if (s < 0) {
             // 上一页 / 下一页使用系统箭头。
             const bool left = (s == -1);
-            const bool enabled = left ? cur > 0 : cur < total - 1;
-            const Color ac = enabled ? th.label : th.label2.with_alpha(110);
+            const Color ac = available ? th.label : th.label2.with_alpha(110);
             system_icon(left ? SystemIcon::Prev : SystemIcon::Next,
                         Rect::centered(r.cx(), r.cy(), 12, 12), ac);
-            if (in.clicked && enabled) { *page = cur + (left ? -1 : 1); changed = true; repaint(); }
+            if (in.clicked && available) { *page = cur + (left ? -1 : 1); changed = true; repaint(); }
         } else {
             char buf[16];
             std::snprintf(buf, sizeof buf, "%d", s + 1);
@@ -10414,12 +14825,13 @@ bool Ui::calendar(int* year, int* month, int* day, const Rect& box, const Style&
     for (int k = 0; k < 2; ++k) {
         const Rect& r = (k == 0) ? prev_r : next_r;
         const uint64_t id = impl->widget_id("cal_nav", r, base + uint64_t(k), st.identity ? base + uint64_t(k) : 0);
-        detail::Interact in = detail::interact(impl, id, r, true);
+        detail::Interact in = detail::interact(impl, id, r, !st.disabled);
         if (in.hovered) set_cursor(Cursor::Arrow);
         const float t_h = detail::animate_value(impl, id * 109u + 1u, in.hovered ? 1.0f : 0.0f, 20.0f);
         if (t_h > 0.01f) fill_rect(r, th.fill3.scaled_alpha(t_h), rad);
         system_icon(k == 0 ? SystemIcon::Prev : SystemIcon::Next,
                     Rect::centered(r.cx(), r.cy(), 12, 12), th.label2);
+        if (detail::is_focused(impl, id)) detail::paint_focus_ring(*this, r, rad, th.focus_ring);
         if (in.clicked) {
             if (k == 0) { if (--m < 1) { m = 12; --y; } }
             else        { if (++m > 12) { m = 1; ++y; } }
@@ -10460,7 +14872,7 @@ bool Ui::calendar(int* year, int* month, int* day, const Rect& box, const Style&
             const Rect r(box.x + cw * float(col), wkh.bottom() + ch * float(row), cw, ch);
             const Rect inner = r.inset(3.0f, 2.0f);
             const uint64_t id = impl->widget_id("cal_day", r, base + uint64_t(d), st.identity ? base + uint64_t(d) : 0);
-            detail::Interact in = detail::interact(impl, id, inner, true);
+            detail::Interact in = detail::interact(impl, id, inner, !st.disabled);
             if (in.hovered) set_cursor(Cursor::Arrow);
             const bool is_sel = (d == sel);
             const float t_h = detail::animate_value(impl, id * 113u + 1u, (in.hovered && !is_sel) ? 1.0f : 0.0f, 20.0f);
@@ -10539,6 +14951,7 @@ bool Ui::popover(const std::string& label, bool* open, const Rect& box,
     if (detail::is_focused(impl, id)) detail::paint_focus_ring(*this, box, rad, th.focus_ring);
 
     if (in.clicked) { *open = !*open; repaint(); }
+    if (st.disabled && *open) { *open = false; repaint(); }
     if (!*open) return false;
 
     // 面板：内容尺寸 + 内边距；下方放不下就翻到上方。内边距 20 ——
@@ -10674,11 +15087,11 @@ void Ui::color_picker(Color* value, bool* open, const Rect& box,
 // 它只是"看"的，抢了点击反而会挡住下面的控件。
 void Ui::hover_card(const Rect& anchor, Vec2 content,
                            const std::function<void(const Rect&)>& draw, const Style& st) {
-    if (!draw || content.x <= 0.0f || content.y <= 0.0f) return;
+    if (!draw || st.disabled || content.x <= 0.0f || content.y <= 0.0f) return;
     const Input& kin = impl->input;
     impl->hover_region(anchor);       // 同上：锚点不是 interact 控件
-    if (!anchor.contains(kin.mouse.x, kin.mouse.y)) return;
-    if (impl->gate_blocked_pointer()) return;
+    if (!kin.pointer_hover || kin.touch_scrolling || !anchor.contains(kin.mouse.x, kin.mouse.y)) return;
+    if (impl->gate_blocked_pointer() || impl->clip_excludes(kin.mouse.x, kin.mouse.y)) return;
 
     // 和 popover 同一套面板：r12、只有投影（悬停卡片是"轻气泡"，不是卡片）
     const float rad = st.radius >= 0.0f ? st.radius : 12.0f;
@@ -10882,6 +15295,7 @@ bool Ui::context_menu(const Rect& area, const std::vector<std::string>& items,
 
     bool open = impl->flags[id] > 0.5f;
     bool opened_now = false;
+    if (st.disabled) { impl->flags[id] = 0.0f; return false; }
     const auto focused_control = std::find_if(impl->focus_targets.begin(), impl->focus_targets.end(), [&](const Impl::FocusTarget& target) {
         return target.id == impl->focus_id && target.scope == impl->focus_scope_id
             && area.contains(target.box.cx(), target.box.cy());
@@ -10897,7 +15311,8 @@ bool Ui::context_menu(const Rect& area, const std::vector<std::string>& items,
     }
 
     // 右键：必须真的落在 area 里，而且没被浮层压住
-    if (!open && kin.pressed[1] && area.contains(kin.mouse.x, kin.mouse.y)
+    if (!impl->measure_on && !open && kin.pressed[1] && area.contains(kin.mouse.x, kin.mouse.y)
+        && !impl->clip_excludes(kin.mouse.x, kin.mouse.y)
         && !impl->gate_blocked(impl->seq, kin.mouse.x, kin.mouse.y)) {
         impl->flags[id * 127u + 1u] = kin.mouse.x;
         impl->flags[id * 127u + 2u] = kin.mouse.y;
@@ -10910,79 +15325,20 @@ bool Ui::context_menu(const Rect& area, const std::vector<std::string>& items,
 
     float lw = 120.0f;
     for (const auto& it : items) lw = std::max(lw, text_width(it, fs, 500) + 36.0f);
-    const float lh = item_h * float(items.size()) + 8.0f;
-    float lx = impl->flags[id * 127u + 1u];
-    float ly = impl->flags[id * 127u + 2u];
-    lx = detail::clampf(lx, 4.0f, std::max(4.0f, width() - lw - 4.0f));
-    ly = detail::clampf(ly, 4.0f, std::max(4.0f, height() - lh - 4.0f));
-    const Rect list(lx, ly, lw, lh);
-
-    std::vector<Rect> rects;
-    std::vector<uint64_t> ids;
-    std::vector<uint8_t> hov;
-    rects.reserve(items.size());
-    ids.reserve(items.size());
-    hov.reserve(items.size());
-    for (size_t i = 0; i < items.size(); ++i) {
-        const Rect r(list.x + 4.0f, list.y + 4.0f + item_h * float(i), list.w - 8.0f, item_h);
-        rects.push_back(r);
-        ids.push_back(impl->widget_id("ctx_item", r, id + uint64_t(i), st.identity ? id + uint64_t(i) : 0));
-        hov.push_back(0);
-    }
-    if (opened_now) detail::grab_focus(impl, ids.front());
-
-    int chosen = -1;
-    {
-    Impl::SeqFrameEnd guard(impl);      // 项在帧内交互、帧末绘制，序号算帧末层
-    for (size_t i = 0; i < items.size(); ++i) {
-        detail::Interact ii = detail::interact(impl, ids[i], rects[i], true);
-        if (ii.hovered) { set_cursor(Cursor::Arrow); hov[i] = 1; }
-        if (ii.clicked) chosen = int(i);
-    }
-    }
-
-    float& keyboard_index = impl->flags[id * 127u + 3u];
-    int hi = detail::clampi(int(keyboard_index + 0.5f), 0, int(items.size()) - 1);
-    bool item_focused = false;
-    for (size_t i = 0; i < ids.size(); ++i) {
-        if (detail::is_focused(impl, ids[i])) { hi = int(i); item_focused = true; break; }
-    }
-    if (item_focused && kin.key_hit(KEY_DOWN)) {
-        hi = std::min(hi + 1, int(items.size()) - 1);
-        detail::grab_focus(impl, ids[size_t(hi)]);
-        repaint();
-    } else if (item_focused && kin.key_hit(KEY_UP)) {
-        hi = std::max(hi - 1, 0);
-        detail::grab_focus(impl, ids[size_t(hi)]);
-        repaint();
-    }
-    keyboard_index = float(hi);
-    if (item_focused) hov[size_t(hi)] = 1;
-
-    bool close = false;
-    if (chosen >= 0) close = true;
-    if ((kin.pressed[0] || kin.pressed[1]) && !list.contains(kin.mouse.x, kin.mouse.y)) close = true;
-    if (kin.key_pressed[KEY_ESC]) close = true;
-
-    if (!close) {
-        impl->gate_claim(list, Impl::Z_FRAME_END);
-        deferred([this, list, rects, ids, hov, items_copy = items, fs]() {
-            detail::paint_menu(*this, list, items_copy, rects, ids, hov, -1, false, fs);
-        });
-    }
-
-    if (close) {
+    const Rect anchor(impl->flags[id * 127u + 1u], impl->flags[id * 127u + 2u], 0, 0);
+    const auto choice = detail::popup_choices(*this, id, anchor, items, lw,
+        item_h, fs, -1, opened_now, impl->seq);
+    if (choice.index >= 0 || choice.dismissed) {
         detail::drop_focus(impl);
         impl->flags[id] = 0.0f;
         repaint();
-    }
-    if (chosen >= 0) {
-        if (clicked_index) *clicked_index = chosen;
-        return true;
+        if (choice.index >= 0) {
+            if (clicked_index) *clicked_index = choice.index;
+            return true;
+        }
     }
     return false;
 }
-
 // -----------------------------------------------------------------------------
 //  Combobox —— 可搜索的下拉选择
 //
@@ -11006,18 +15362,24 @@ bool Ui::combobox(const std::vector<std::string>& items, int* index,
     const float item_h = std::max(fs + 10.0f, 24.0f);
 
     bool open = impl->flags[id] > 0.5f;
+    bool opened_now = false;
     std::string& query = impl->strings[id];
 
     detail::Interact in = detail::interact(impl, id, box, !st.disabled);
     if (in.hovered) set_cursor(Cursor::Arrow);
     if (in.pressed) detail::grab_focus(impl, id);
     bool focused = detail::is_focused(impl, id) || detail::is_focused(impl, search_id);
+    if (st.disabled) {
+        if (focused) detail::drop_focus(impl);
+        focused = false; open = false; impl->flags[id] = 0.0f;
+    }
     if (focused && impl->gate_blocked_here(box)) { detail::drop_focus(impl); focused = false; }
 
     if (in.clicked) {
         open = !open;
         impl->flags[id] = open ? 1.0f : 0.0f;
         if (open) {
+            opened_now = true;
             query.clear();
             impl->flags[id * 131u + 1u] = float(std::max(*index, 0));
             detail::grab_focus(impl, search_id);
@@ -11054,34 +15416,40 @@ bool Ui::combobox(const std::vector<std::string>& items, int* index,
 
     if (!open) return false;
 
+    bool query_changed = false;
     // ---- 键盘：搜索词 / 上下移动 / 回车 / Esc ----
     if (focused) {
         const Input& kin = impl->input;
         impl->caret = detail::clampi(impl->caret, 0, utf8_grapheme_count(query));
-        if (!kin.text_input.empty()) {
+        if (!kin.ctrl() && !kin.super() && impl->text_veto <= 0 && !kin.text_input.empty()) {
+            const std::string inserted = utf8_from_codepoints(utf8_codepoints(kin.text_input));
             const size_t offset = utf8_grapheme_byte_offset(query, impl->caret);
-            query.insert(offset, kin.text_input);
-            const int inserted_cp = utf8_count(query.substr(0, offset + kin.text_input.size()));
+            query.insert(offset, inserted);
+            const int inserted_cp = utf8_count(query.substr(0, offset + inserted.size()));
             impl->caret = detail::GraphemeMap(query).unit_from_codepoint(inserted_cp, true);
             impl->caret_blink = 0;
+            query_changed = true;
             repaint();
         }
-        if (kin.key_hit(KEY_BACKSPACE) && impl->caret > 0) {
+        for (int repeat = kin.key_times(KEY_BACKSPACE); repeat > 0 && impl->caret > 0; --repeat) {
             const size_t first = utf8_grapheme_byte_offset(query, impl->caret - 1);
             const size_t last = utf8_grapheme_byte_offset(query, impl->caret);
             query.erase(first, last - first);
             --impl->caret;
-            impl->caret_blink = 0;
-            repaint();
-        } else if (kin.key_hit(KEY_DELETE) && impl->caret < utf8_grapheme_count(query)) {
-            const size_t first = utf8_grapheme_byte_offset(query, impl->caret);
-            const size_t last = utf8_grapheme_byte_offset(query, impl->caret + 1);
-            query.erase(first, last - first);
+            query_changed = true;
             impl->caret_blink = 0;
             repaint();
         }
-        if (kin.key_hit(KEY_LEFT)) impl->caret = std::max(0, impl->caret - 1);
-        if (kin.key_hit(KEY_RIGHT)) impl->caret = std::min(utf8_grapheme_count(query), impl->caret + 1);
+        for (int repeat = kin.key_times(KEY_DELETE); repeat > 0 && impl->caret < utf8_grapheme_count(query); --repeat) {
+            const size_t first = utf8_grapheme_byte_offset(query, impl->caret);
+            const size_t last = utf8_grapheme_byte_offset(query, impl->caret + 1);
+            query.erase(first, last - first);
+            query_changed = true;
+            impl->caret_blink = 0;
+            repaint();
+        }
+        if (kin.key_hit(KEY_LEFT)) impl->caret = std::max(0, impl->caret - kin.key_times(KEY_LEFT));
+        if (kin.key_hit(KEY_RIGHT)) impl->caret = std::min(utf8_grapheme_count(query), impl->caret + kin.key_times(KEY_RIGHT));
         if (kin.key_hit(KEY_HOME)) impl->caret = 0;
         if (kin.key_hit(KEY_END)) impl->caret = utf8_grapheme_count(query);
     }
@@ -11092,20 +15460,42 @@ bool Ui::combobox(const std::vector<std::string>& items, int* index,
     for (int i = 0; i < int(items.size()); ++i)
         if (detail::contains_ci(items[size_t(i)], query)) vis.push_back(i);
 
-    const int max_rows = 7;
-    const int rows = std::min(int(vis.size()), max_rows);
     const float search_h = std::max(fs + 8.0f, 22.0f);
+    const float below = std::max(0.0f, height() - box.bottom() - 8.0f);
+    const float above = std::max(0.0f, box.y - 8.0f);
+    const int max_rows = std::max(1, std::min(7,
+        int((std::max(below, above) - search_h - 12.0f) / item_h)));
+    const int rows = std::min(int(vis.size()), max_rows);
 
     float& hi_f = impl->flags[id * 131u + 1u];
     int hi = detail::clampi(int(hi_f + 0.5f), 0, std::max(0, int(vis.size()) - 1));
+    if (query_changed) hi = 0;
+    if (query_changed) impl->focus_by_mouse = false;
+    const auto item_id = [this, id](int source) {
+        return impl->widget_id("cb_item", Rect(), 0, id + uint64_t(source) + 1u);
+    };
+    bool child_focused = false;
+    for (int i = 0; i < int(vis.size()); ++i) if (detail::is_focused(impl, item_id(vis[size_t(i)]))) {
+        hi = i; child_focused = true; break;
+    }
+    const bool navigate_list = (focused || child_focused) && (impl->input.key_hit(KEY_DOWN)
+        || impl->input.key_hit(KEY_UP) || impl->input.key_hit(KEY_PAGEUP) || impl->input.key_hit(KEY_PAGEDOWN));
 
     bool picked = false, close = false;
-    if (focused) {
+    if (focused || child_focused) {
         const Input& kin = impl->input;
-        if (kin.key_hit(KEY_DOWN) && hi + 1 < int(vis.size())) { ++hi; repaint(); }
-        if (kin.key_hit(KEY_UP) && hi > 0) { --hi; repaint(); }
-        if (kin.key_pressed[KEY_ENTER] && !in.clicked && !vis.empty()) {
+        const int next = detail::clampi(hi + kin.key_times(KEY_DOWN) - kin.key_times(KEY_UP)
+            + rows * (kin.key_times(KEY_PAGEDOWN) - kin.key_times(KEY_PAGEUP)),
+            0, std::max(0, int(vis.size()) - 1));
+        if (next != hi) {
+            hi = next;
+            if (child_focused && !vis.empty()) detail::grab_focus(impl, item_id(vis[size_t(hi)]));
+            repaint();
+        }
+        if (navigate_list) impl->focus_by_mouse = false;
+        if (kin.key_pressed[KEY_ENTER] && !impl->activation_taken && !in.clicked && !vis.empty()) {
             *index = vis[size_t(hi)];
+            impl->activation_taken = true;
             picked = true;
             close = true;
         }
@@ -11116,11 +15506,29 @@ bool Ui::combobox(const std::vector<std::string>& items, int* index,
     const float list_h = search_h + 4.0f + item_h * float(std::max(rows, 1)) + 8.0f;
     float ly = box.bottom() + 4.0f;
     if (ly + list_h > height() - 4.0f) ly = std::max(4.0f, box.y - 4.0f - list_h);
-    const Rect list(box.x, ly, box.w, list_h);
+    const float list_w = std::min(box.w, std::max(1.0f, width() - 8.0f));
+    const Rect list(detail::clampf(box.x, 4.0f, std::max(4.0f, width() - list_w - 4.0f)),
+        detail::clampf(ly, 4.0f, std::max(4.0f, height() - list_h - 4.0f)), list_w, list_h);
     const Rect sr(list.x + 4.0f, list.y + 4.0f, list.w - 8.0f, search_h);
 
-    impl->gate_claim(box, z_first);
-    impl->gate_claim(list, Impl::Z_FRAME_END);
+    float& first_f = impl->flags[id * 131u + 2u];
+    const int max_first = std::max(0, int(vis.size()) - rows);
+    int first = detail::clampi(int(first_f), 0, max_first);
+    if (rows > 0 && (query_changed || navigate_list || opened_now))
+        first = detail::clampi(first, std::max(0, hi - rows + 1), std::min(hi, max_first));
+    if (rows == 0) first = 0;
+    if (list.contains(impl->input.mouse) && !impl->gate_blocked(Impl::Z_FRAME_END, impl->input.mouse.x, impl->input.mouse.y)
+        && std::fabs(impl->input.wheel) > .001f)
+        first = detail::clampi(first - int(std::round(impl->input.wheel * 3.0f)), 0, max_first);
+    first_f = float(first);
+
+    const bool pointer_navigation = !navigate_list && !query_changed
+        && (impl->input.mouse_delta.x != 0 || impl->input.mouse_delta.y != 0
+            || impl->input.pressed[0] || std::fabs(impl->input.wheel) > .001f);
+    if (pointer_navigation) impl->focus_by_mouse = true;
+    std::vector<uint8_t> row_hover(size_t(rows), 0);
+    std::vector<uint64_t> row_ids;
+    row_ids.reserve(size_t(rows));
 
     // ---- 逐项交互（帧内），绘制另算 ----
     // 交互确实发生在帧内，但这些项视觉上属于帧末弹层。临时把序号抬到帧末区：
@@ -11128,25 +15536,36 @@ bool Ui::combobox(const std::vector<std::string>& items, int* index,
     int chosen_now = -1;
     {
     Impl::SeqFrameEnd guard(impl);
+    detail::PopupHitClip clip(impl, list);
     const detail::Interact search_hit = detail::interact(impl, search_id, sr, true);
     if (search_hit.pressed) {
         detail::grab_focus(impl, search_id);
-        impl->caret = utf8_snap_grapheme(query, detail::caret_from_x(*this, query,
+        const detail::GraphemeMap positions(query);
+        impl->caret = positions.unit_from_codepoint(detail::caret_from_x(*this, query,
             impl->input.mouse.x - (sr.x + 20.0f), fs, 400));
         impl->caret_blink = 0;
     }
     for (int r = 0; r < rows; ++r) {
         const Rect rr(list.x + 4.0f, sr.bottom() + 4.0f + item_h * float(r), list.w - 8.0f, item_h);
-        const uint64_t iid = impl->widget_id("cb_item", rr, id + uint64_t(vis[size_t(r)]), st.identity ? id + uint64_t(vis[size_t(r)]) : 0);
+        const uint64_t iid = item_id(vis[size_t(first + r)]);
+        row_ids.push_back(iid);
+        if (opened_now) impl->anim[iid * 83u + 1u] = 0;
         detail::Interact ii = detail::interact(impl, iid, rr, true);
+        row_hover[size_t(r)] = uint8_t(ii.hovered);
         if (ii.hovered) {
             set_cursor(Cursor::Arrow);
-            if (impl->input.mouse_delta.x != 0 || impl->input.mouse_delta.y != 0 || impl->input.pressed[0]) hi = r;
+            if (pointer_navigation) {
+                hi = first + r;
+                // Keep search focus while hovering so typing continues to filter.
+                if (child_focused) { detail::grab_focus(impl, search_id); impl->focus_by_mouse = true; }
+            }
         }
-        if (ii.clicked) chosen_now = vis[size_t(r)];
+        if (ii.clicked) chosen_now = vis[size_t(first + r)];
     }
     }
     hi_f = float(hi);
+    if (!impl->focus_by_mouse)
+        for (int r = 0; r < rows; ++r) row_hover[size_t(r)] = uint8_t(first + r == hi);
 
     if ((impl->input.pressed[0] || impl->input.pressed[1])
         && !list.contains(impl->input.mouse.x, impl->input.mouse.y)
@@ -11154,9 +15573,33 @@ bool Ui::combobox(const std::vector<std::string>& items, int* index,
         close = true;
     }
 
-    // 帧末回调按值持有快照，调用方和控件状态可在返回后继续变化。
-    deferred([this, list, sr, rad, item_h, fs, th_c = th, items_c = items, vis_c = vis,
-              query_c = query, hi_c = hi, sel_c = *index, rows, search_focused = detail::is_focused(impl, search_id),
+    if (chosen_now >= 0) { *index = chosen_now; picked = true; close = true; }
+    if (close) {
+        detail::grab_focus(impl, id);
+        impl->flags[id] = 0.0f;
+        query.clear();
+        repaint();
+        return picked;
+    }
+    if (focused || child_focused) {
+        impl->pointer_nav_next_focus = impl->focus_id;
+        impl->pointer_nav_next_scope = impl->focus_scope_id;
+    }
+    impl->gate_claim(box, z_first);
+    impl->gate_claim(list, Impl::Z_FRAME_END);
+
+    std::vector<std::string> visible_items;
+    std::vector<int> visible_indices;
+    for (int r = 0; r < rows; ++r) {
+        const int source = vis[size_t(first + r)];
+        visible_items.push_back(items[size_t(source)]); visible_indices.push_back(source);
+    }
+    if (detail::is_focused(impl, search_id)) impl->schedule_caret();
+    // Frame callbacks own only the visible display snapshot.
+    deferred([this, list, sr, item_h, fs, th_c = th,
+              items_c = std::move(visible_items), vis_c = std::move(visible_indices),
+              hover_c = std::move(row_hover), ids_c = std::move(row_ids),
+              query_c = query, sel_c = *index, rows, search_focused = detail::is_focused(impl, search_id),
               caret = impl->caret, caret_visible = std::fmod(impl->caret_blink, 1.06f) < 0.62f]() {
         // 容器和 menu 是同一套：r10、Quaternary 投影、1px 分隔线
         const float lrad = 10.0f;
@@ -11192,11 +15635,12 @@ bool Ui::combobox(const std::vector<std::string>& items, int* index,
             const int ii = vis_c[size_t(r)];
             const Rect rr(list.x + 4.0f, sr.bottom() + 4.0f + item_h * float(r), list.w - 8.0f, item_h);
             const bool on  = (sel_c == ii);
-            const bool hot = (r == hi_c);
+            const float hover = detail::animate_value(impl, ids_c[size_t(r)] * 83u + 1u,
+                hover_c[size_t(r)] ? 1.0f : 0.0f, 20.0f);
             // 参考资料弹出菜单：高亮行是**强调色实心 + 白字**，不是 13% 的一层灰。
             // 当前值不靠底色，靠行首的对勾（所以所有行都留出 16px 的勾位）。
-            if (hot) fill_rect_s(rr, th_c.tint, 5.0f, 0.35f);
-            const Color fg = hot ? detail::on_color(th_c.tint) : th_c.label;
+            if (hover > .01f) fill_rect_s(rr, th_c.tint.scaled_alpha(hover), 5.0f, 0.35f);
+            const Color fg = th_c.label.mix(detail::on_color(th_c.tint), hover);
             if (on) {
                 system_icon(SystemIcon::Check, Rect::centered(rr.x + 10.f, rr.cy(), 12, 12), fg);
             }
@@ -11205,7 +15649,7 @@ bool Ui::combobox(const std::vector<std::string>& items, int* index,
             its.font_weight = on ? 600 : 500;
             its.align = Align::Left;
             its.valign = VAlign::Middle;
-            draw_text(items_c[size_t(ii)], Rect(rr.x + 24.0f, rr.y, rr.w - 30.0f, rr.h), fg, its);
+            draw_text(items_c[size_t(r)], Rect(rr.x + 24.0f, rr.y, rr.w - 30.0f, rr.h), fg, its);
         }
         if (rows == 0) {
             Style es;
@@ -11220,13 +15664,6 @@ bool Ui::combobox(const std::vector<std::string>& items, int* index,
         pop_clip();
     });
 
-    if (chosen_now >= 0) { *index = chosen_now; picked = true; close = true; }
-    if (close) {
-        if (detail::is_focused(impl, search_id)) detail::drop_focus(impl);
-        impl->flags[id] = 0.0f;
-        query.clear();
-        repaint();
-    }
     return picked;
 }
 
@@ -11248,13 +15685,12 @@ bool Ui::split_pane(float* ratio, const Rect& box, Rect* first, Rect* second,
     if (vertical) handle = Rect(box.x + box.w * r - bar * 0.5f, box.y, bar, box.h);
     else          handle = Rect(box.x, box.y + box.h * r - bar * 0.5f, box.w, bar);
 
-    const bool hot = handle.contains(impl->input.mouse.x, impl->input.mouse.y);
-    impl->hover_region(handle);       // 分隔条靠光标形状反馈，得能被"唤醒"
+    const auto interaction = detail::interact(impl, id, handle, !st.disabled);
+    const bool hot = interaction.hovered;
     if (hot) set_cursor(vertical ? Cursor::ResizeH : Cursor::ResizeV);
 
-    bool dragging = impl->flags[id] > 0.5f;
-    if (hot && impl->input.pressed[0]) { impl->flags[id] = 1.0f; dragging = true; }
-    if (dragging && !impl->input.down[0]) { impl->flags[id] = 0.0f; dragging = false; }
+    const bool dragging = !st.disabled && impl->active == id && impl->input.down[0];
+    impl->flags[id] = dragging ? 1.0f : 0.0f;
 
     bool changed = false;
     if (dragging) {
@@ -11264,11 +15700,22 @@ bool Ui::split_pane(float* ratio, const Rect& box, Rect* first, Rect* second,
         const float nr = detail::clampf(raw, min_ratio, 1.0f - min_ratio);
         if (std::fabs(nr - *ratio) > 0.0005f) { *ratio = nr; r = nr; changed = true; repaint(); }
     }
+    if (!st.disabled && detail::is_focused(impl, id) && !impl->gate_blocked_here(handle)
+        && !impl->input.ctrl() && !impl->input.alt() && !impl->input.super()) {
+        const Input& keys = impl->input;
+        float next = r + (keys.shift() ? .1f : .01f) * float(keys.key_times(vertical ? KEY_RIGHT : KEY_DOWN)
+                                     - keys.key_times(vertical ? KEY_LEFT : KEY_UP));
+        if (keys.key_hit(KEY_HOME)) next = min_ratio;
+        if (keys.key_hit(KEY_END)) next = 1.0f - min_ratio;
+        next = detail::clampf(next, min_ratio, 1.0f - min_ratio);
+        if (next != r) { *ratio = r = next; changed = true; repaint(); }
+    }
 
     // 视觉只有 1px，热区是 7px —— 和滚动条同一个取舍：看得见但不抢眼。
     const Color bc = dragging ? th.focus_ring : (hot ? th.label.with_alpha(70) : th.separator);
     if (vertical) fill_rect(Rect(box.x + box.w * r - 0.5f, box.y, 1.0f, box.h), bc, 0.0f);
     else          fill_rect(Rect(box.x, box.y + box.h * r - 0.5f, box.w, 1.0f), bc, 0.0f);
+    if (detail::is_focused(impl, id)) detail::paint_focus_ring(*this, handle, 2.0f, th.focus_ring);
 
     if (first) {
         *first = vertical ? Rect(box.x, box.y, std::max(box.w * r - bar * 0.5f, 0.0f), box.h)
@@ -11303,7 +15750,7 @@ inline ScrollbarGeom scrollbar_geom(const Rect& box, float offset, float max_off
     ScrollbarGeom g;
     g.track = Rect(box.right() - 15.0f, box.y, 15.0f, box.h);
     const float mo = std::max(max_offset, 0.0f);
-    const float thumb_h = std::max(28.0f, box.h * (box.h / (box.h + mo)));
+    const float thumb_h = std::min(box.h, std::max(28.0f, box.h * (box.h / (box.h + mo))));
     const float t = mo > 0.0f ? clampf(offset / mo, 0.0f, 1.0f) : 0.0f;
     g.thumb = Rect(box.right() - 9.5f, box.y + (box.h - thumb_h) * t, 7.0f, thumb_h);
     g.travel = std::max(box.h - thumb_h, 0.0f);
@@ -11330,17 +15777,24 @@ inline float scrollbar_alpha(Ui::Impl* ui, uint64_t id, bool hot, bool moved) {
 // 比"翻一页"更好预测，也少一次点击）。拖动时鼠标可以离开视口 —— 后端已经
 // SetCapture，down[0] 仍然成立。返回鼠标是否在热区上（用来加深颜色）。
 inline bool scrollbar_interact(Ui::Impl* ui, uint64_t id, const Rect& box, float max_offset, float& offset) {
+    if (ui->measure_on) return false;
     const ScrollbarGeom g = scrollbar_geom(box, offset, max_offset);
     const Input& kin = ui->input;
-    const bool on_track = g.track.contains(kin.mouse.x, kin.mouse.y);
-    ui->hover_region(g.track);        // 悬停要变亮，时钟靠帧推进
-    if (ui->gate_blocked_pointer()) return on_track;   // 浮层打开时不许动下层滚动条
-
     const uint64_t sid = scrollbar_slot(id, "scrollgrab");
+    const bool clipped_out = ui->clip_logic_on && g.track.intersect(ui->clip_logic_cur).empty();
+    if (ui->gate_blocked_pointer() || clipped_out) {
+        if (ui->active == sid && ui->active_scope_id == ui->state_scope_id) ui->active = 0;
+        return false;
+    }
+    const bool on_track = kin.pointer_hover && !kin.touch_scrolling && g.track.contains(kin.mouse.x, kin.mouse.y)
+        && !ui->clip_excludes(kin.mouse.x, kin.mouse.y);
+    ui->hover_region(g.track);        // 悬停要变亮，时钟靠帧推进
+
     float& grab = ui->flags[sid];       // 按下时鼠标在滑块内的相对位置
     const float travel = std::max(g.travel, 1.0f);
 
-    if (kin.pressed[0] && on_track) {
+    if (kin.pressed[0] && on_track && !ui->press_taken && ui->active == 0) {
+        ui->press_taken = true;
         ui->active = sid;
         ui->active_scope_id = ui->state_scope_id;
         if (g.thumb.contains(kin.mouse.x, kin.mouse.y)) {
@@ -11373,6 +15827,25 @@ inline ScrollbarDraw scrollbar_draw(Ui& ui, uint64_t id, const Rect& box, float 
     ScrollbarDraw out;
     float& off = im->flags[id];
     off = clampf(off, 0.0f, max_offset);
+    const uint64_t focus_id = scrollbar_slot(id, "scrollfocus");
+    const Rect track = scrollbar_geom(box, off, max_offset).track;
+    if (!im->measure_on) interact(im, focus_id, track, true, false, true);
+    const Rect visible = im->clip_logic_on ? track.intersect(im->clip_logic_cur) : track;
+    const bool focused = !visible.empty() && is_focused(im, focus_id) && !im->gate_blocked_here(visible);
+    if (focused && !im->input.ctrl() && !im->input.alt() && !im->input.super()
+        && !im->input.any_ctrl_key() && !im->input.any_alt_key()) {
+        const Input& keys = im->input;
+        const float page = std::max(44.0f, box.h * 0.85f);
+        float next = off + 44.0f * float(keys.key_times(KEY_DOWN) - keys.key_times(KEY_UP))
+                         + page * float(keys.key_times(KEY_PAGEDOWN) - keys.key_times(KEY_PAGEUP));
+        if (keys.key_hit(KEY_HOME)) next = 0.0f;
+        if (keys.key_hit(KEY_END)) next = max_offset;
+        next = clampf(next, 0.0f, max_offset);
+        if (next != off) {
+            off = next;
+            if (im->request_repaint) im->request_repaint();
+        }
+    }
     const bool hot = scrollbar_interact(im, id, box, max_offset, off);
     off = clampf(off, 0.0f, max_offset);
     out.offset = off;
@@ -11382,10 +15855,12 @@ inline ScrollbarDraw scrollbar_draw(Ui& ui, uint64_t id, const Rect& box, float 
     const bool moved = std::fabs(off - prev) > 0.01f;
     prev = off;
 
-    const float a = scrollbar_alpha(im, id, hot, moved);
+    const float a = std::max(scrollbar_alpha(im, id, hot, moved),
+                             focused && !im->focus_by_mouse ? 0.80f : 0.0f);
     if (a <= 0.01f) return out;
     const ScrollbarGeom g = scrollbar_geom(box, off, max_offset);
     ui.fill_rect(g.thumb, ui.theme().scrollbar.scaled_alpha(a), 3.5f);
+    if (focused) paint_focus_ring(ui, g.thumb, 3.5f, ui.theme().focus_ring);
     out.need_frame = (a < 0.79f);
     return out;
 }
@@ -11415,10 +15890,15 @@ ScrollScope Ui::scroll(const Rect& box, float content_h) {
         && !impl->gate_blocked_pointer()
         && !impl->deeper_scroll_has_pointer(depth, kin.mouse.x, kin.mouse.y)
         && std::fabs(kin.wheel) > 0.001f) {
-        off = detail::clampf(off - kin.wheel * 44.0f, 0.0f, sc.max_offset);
-        repaint();
+        off = impl->wheel_offset(sc.id, off, -kin.wheel * 44.0f, sc.max_offset);
     }
     off = detail::clampf(off, 0.0f, sc.max_offset);
+    // Overlay input must precede full-width child controls; drawing still happens
+    // at scope exit. Update the offset before selecting virtual rows this frame.
+    if (!impl->measure_on && sc.max_offset > 0.0f && (kin.pressed[0] || impl->active != 0)
+        && (impl->active == detail::scrollbar_slot(sc.id, "scrollgrab")
+            || !impl->deeper_scroll_has_pointer(depth, kin.mouse.x, kin.mouse.y)))
+        detail::scrollbar_interact(impl, sc.id, box, sc.max_offset, off);
     sc.offset = off;
 
     Ui::Impl::ScrollCtx ctx;
@@ -11482,13 +15962,18 @@ void Ui::end_scroll() {
     const Ui::Impl::ScrollCtx ctx = impl->scroll_stack.back();
     auto state = state_scope(ctx.state_scope_id);
 
+    // 记录最外层视口，保留右侧浮动滚动条。是否能平移由最终绘制命令决定。
+    if (impl->recording && !impl->measure_on && impl->scroll_stack.size() == 1 && ctx.max_offset > 0) {
+        impl->recording->add_scroll(impl->effective_clip, impl->px(ctx.offset), impl->px(15.f));
+    }
+
     // 滚动条必须在内容绘制后叠加。
     // 先吃交互再画：同一帧里拖动要立刻反映到滑块位置上，晚一帧会明显发黏。
     if (ctx.max_offset > 0.0f) {
         const detail::ScrollbarDraw sb =
             detail::scrollbar_draw(*this, ctx.id, ctx.box, ctx.max_offset);
 
-        if (sb.need_frame) repaint();      // 淡出要帧推进，否则停在半透明上
+        if (sb.need_frame) request_frame_in(1.0f / 60.0f);
     }
 
     impl->scroll_stack.pop_back();
@@ -11518,10 +16003,14 @@ float Ui::scroll_visible(const Rect& box, int count, float item_h, int* first, i
     if (!impl->measure_on && max_off > 0.0f && box.contains(kin.mouse.x, kin.mouse.y)
         && !impl->gate_blocked_pointer()
         && std::fabs(kin.wheel) > 0.001f) {
-        off = detail::clampf(off - kin.wheel * 44.0f, 0.0f, max_off);
-        repaint();
+        off = impl->wheel_offset(id, off, -kin.wheel * 44.0f, max_off);
     }
     off = detail::clampf(off, 0.0f, max_off);
+    // Low-level virtual lists also draw their children before scroll_bar().
+    if (!impl->measure_on && max_off > 0.0f && (kin.pressed[0] || impl->active != 0))
+        detail::scrollbar_interact(impl, id, box, max_off, off);
+    if (impl->recording && !impl->measure_on && impl->scroll_stack.empty() && max_off > 0)
+        impl->recording->add_scroll(impl->phys(box).intersect(impl->paint_clip()), impl->px(off), impl->px(15.f));
     if (count == 0 || item_h <= 0.01f) return off;
 
     int i0 = int(std::floor(off / item_h));
@@ -11538,7 +16027,7 @@ void Ui::scroll_bar(const Rect& box, float content_h) {
     if (max_off <= 0.0f) return;
     const detail::ScrollbarDraw sb =
         detail::scrollbar_draw(*this, impl->widget_id("scroll", box), box, max_off);
-    if (sb.need_frame) repaint();
+    if (sb.need_frame) request_frame_in(1.0f / 60.0f);
 }
 
 float Ui::scroll_offset(const Rect& box) const {
@@ -11656,6 +16145,8 @@ inline std::vector<Window*>& scheduled_windows() {
 }
 } // namespace detail
 
+namespace detail { inline void cancel_clipboard_receive(Window::Impl*); }
+
 struct Window::Impl {
     Ui ui;
     Theme theme = Theme::light();
@@ -11667,17 +16158,36 @@ struct Window::Impl {
     std::atomic<bool> running{true};
     detail::WakeSignal wake_signal;
     bool need_frame = true;
-    // 上一帧的时刻（毫秒）。每窗口独立 —— 见 render() 里的说明。
-    uint64_t last_frame_ms = 0;
+    // Per-window high-resolution animation clock, independent of wakeup timers.
+    std::chrono::steady_clock::time_point last_frame_at{};
+    float frame_delta() {
+        const auto now = std::chrono::steady_clock::now();
+        const float delta = last_frame_at.time_since_epoch().count()
+                                ? std::chrono::duration<float>(now - last_frame_at).count()
+                                : 1.f / 60;
+        last_frame_at = now;
+        return delta;
+    }
     std::chrono::steady_clock::time_point next_frame_at{};
     // 组件请求的连续重绘单独节流，避免动画令主循环忙等。
     bool self_repaint = false;
-    // 连续动画的重绘预算（毫秒/帧）。默认 16ms ≈ 60fps；调大可显著降低
-    // spinner / 光标闪烁这类常驻动画的 CPU（代价是动画帧率下降）。
-    uint32_t anim_budget_ms = 16;
-    // 仅由悬停变化触发的帧按 move_budget_ms 合并；拖动、点击与键盘输入不受此预算限制。
+    // 连续动画的重绘预算（微秒/帧）。默认 60 Hz；Windows 创建窗口后会按当前
+    // 显示器的实际刷新率重设（例如 120 Hz ≈ 8333µs），避免 16ms 固定节流让高刷屏丢帧。
+    uint32_t anim_budget_us = 16667;
+    bool anim_fps_explicit = false;
+    bool move_fps_explicit = false;
+    void display_refresh(double hz) {
+        if (!std::isfinite(hz) || hz < 24 || hz > 1000)
+            return;
+        const auto period = std::max(1u, uint32_t(1000000.0 / hz + .5));
+        if (!anim_fps_explicit)
+            anim_budget_us = period;
+        if (!move_fps_explicit)
+            move_budget_us = anim_budget_us;
+    }
+    // 仅由悬停变化触发的帧按 move_budget_us 合并；拖动、点击与键盘输入不受此预算限制。
     bool move_only = false;
-    uint32_t move_budget_ms = 16;
+    uint32_t move_budget_us = 16667;
     // 关掉"同一控件内移动不重绘"的优化。只有一种应用需要：
     // 帧回调里画了跟着指针跑的东西（自定义准星、拖影），又不经过任何控件。
     bool hover_skip = true;
@@ -11703,6 +16213,7 @@ struct Window::Impl {
     int clipboard_fd = -1;
     std::string clipboard_data;
     void finish_clipboard(std::string text) {
+        detail::cancel_clipboard_receive(this);
 #ifndef AINO_PLATFORM_WINDOWS
         if (clipboard_fd >= 0) ::close(clipboard_fd);
 #endif
@@ -11723,6 +16234,81 @@ struct Window::Impl {
     }
 };
 
+
+#ifndef AINO_PLATFORM_WINDOWS
+namespace detail {
+// 记录时只需逻辑画布。直到出现像素读回、旋转、多边形等即时操作才取得完整表面。
+struct PaintHistory {
+    PaintList front, pending;
+    bool valid = false;
+    float scale = 0;
+    int width = 0, height = 0;
+    Rect bounds() const { return {0, 0, float(width), float(height)}; }
+};
+
+struct PaintFrame {
+    Window::Impl* o;
+    PaintHistory& history;
+    Canvas logical;
+    bool completed = false;
+
+    template<class Expand>
+    PaintFrame(Window::Impl* owner, PaintHistory& h, Expand expand) : o(owner), history(h) {
+        auto* ui = o->ui.impl;
+        if (h.width != o->client_w || h.height != o->client_h || h.scale != o->scale) h.valid = false;
+        logical.w = h.width = o->client_w;
+        logical.h = h.height = o->client_h;
+        h.scale = o->scale;
+        ui->expand_canvas = [this, expand, ui] {
+            const bool replay = ui->recording != nullptr;
+            expand(replay);
+            ui->canvas = &o->canvas;
+            if (replay) history.pending.paint(o->canvas, *o->text, 0, history.bounds());
+            ui->recording = nullptr;
+            history.valid = false;
+            ui->recompute_clip();
+        };
+        ui->canvas = &logical;
+        ui->paint_list = o->render_fn ? &h.pending : nullptr;
+    }
+    PaintFrame(const PaintFrame&) = delete;
+    ~PaintFrame() {
+        if (!completed) history.valid = false;
+        auto* ui = o->ui.impl;
+        ui->recording = ui->paint_list = nullptr;
+        if (ui->measure_canvas == &logical) ui->measure_canvas = &o->canvas;
+        ui->canvas = &o->canvas;
+        ui->expand_canvas = nullptr;
+    }
+    bool finish(PaintDamage& damage) {
+        auto* ui = o->ui.impl;
+        if (!ui->recording) {
+            if (ui->canvas == &logical) ui->expand_canvas();
+            completed = true;
+            return false;
+        }
+        damage = paint_damage(history.valid ? &history.front : nullptr, history.pending,
+                              history.width, history.height);
+        std::swap(history.front, history.pending);
+        ui->recording = nullptr;
+        history.valid = completed = true;
+        return true;
+    }
+};
+
+// Wayland 和 Android 可直接在系统提供的可写行上建立条带，无额外全幅中间画布。
+inline void paint_surface(const PaintList& list, Canvas cv, TextRenderer& text, Rect region, int origin = 0) {
+    if (region.empty()) return;
+    if (!list.compact()) { list.paint(cv, text, origin, region); return; }
+    for (int top = int(region.y); top < int(region.bottom()); top += paint_band_rows) {
+        Canvas band = cv;
+        band.px += size_t(top - origin) * cv.stride;
+        band.h = std::min(paint_band_rows, int(region.bottom()) - top);
+        list.paint(band, text, top, Rect(region.x, float(top), region.w, float(band.h)));
+    }
+}
+} // namespace detail
+#endif
 namespace detail { inline void service_clipboard(Window::Impl*); }
 
 #ifdef AINO_PLATFORM_WINDOWS
@@ -11744,7 +16330,26 @@ inline void wayland_set_ime_pos(WaylandState* s, float x, float top, float botto
 
 Window::Window(const WindowConfig& cfg) : impl(new Impl()) {
     if (!impl->wake_signal.valid()) return;
+    bool committed = false;
+    detail::ScopeExit rollback([&] {
+        if (committed) return;
+#ifdef AINO_PLATFORM_WINDOWS
+        detail::w32_destroy(this);
+#elif defined(AINO_PLATFORM_X11)
+        detail::x11_destroy(this);
+#elif defined(AINO_PLATFORM_WAYLAND)
+        detail::wayland_destroy(this);
+#elif defined(AINO_PLATFORM_MACOS)
+        detail::cocoa_destroy(this);
+#endif
+        delete impl; impl = nullptr;
+    });
     impl->cfg = cfg;
+    if (!std::isfinite(cfg.anim_fps))
+        std::fprintf(stderr, "[aino] WindowConfig::anim_fps must be finite\n");
+    else if (cfg.anim_fps != 0.0f)
+        set_anim_fps(cfg.anim_fps);
+    impl->cfg.font_path = detail::resolve_font_path(cfg.font_path);
     impl->theme = Theme::light();
     // 字体家族名先进主题，再交给后端建文本渲染器 —— 渲染器和主题必须用同一个
     // 名字，否则"量出来的宽度"和"画出来的字形"会来自两套字体。
@@ -11753,7 +16358,7 @@ Window::Window(const WindowConfig& cfg) : impl(new Impl()) {
     // 给了字体文件就以文件为准：从 `name` 表里读出家族名再排版。
     // 读不出来（文件不是字体 / 打不开）就算了，保留 font_family。
     if (!cfg.font_path.empty()) {
-        const std::string fam = detail::font_family_from_file(cfg.font_path);
+        const std::string fam = detail::font_family_from_file(impl->cfg.font_path);
         if (!fam.empty()) impl->theme.font_family = fam;
     }
     impl->ui.set_theme(impl->theme);
@@ -11816,12 +16421,17 @@ Window::Window(const WindowConfig& cfg) : impl(new Impl()) {
     detail::wayland_create(this, impl->cfg);
 #elif defined(AINO_PLATFORM_MACOS)
     detail::cocoa_create(this, impl->cfg);
+#elif defined(AINO_PLATFORM_ANDROID)
+    detail::android_create(this, impl->cfg);
 #endif
+    committed = true;
 }
 
 Window::~Window() {
     auto& windows = detail::scheduled_windows();
     windows.erase(std::remove(windows.begin(), windows.end(), this), windows.end());
+    detail::cancel_clipboard_receive(impl);
+    impl->clipboard_complete = {};
 #ifdef AINO_PLATFORM_WINDOWS
     detail::w32_destroy(this);
 #elif defined(AINO_PLATFORM_X11)
@@ -11830,6 +16440,8 @@ Window::~Window() {
     detail::wayland_destroy(this);
 #elif defined(AINO_PLATFORM_MACOS)
     detail::cocoa_destroy(this);
+#elif defined(AINO_PLATFORM_ANDROID)
+    detail::android_destroy(this);
 #endif
     delete impl;
     impl = nullptr;
@@ -11866,18 +16478,22 @@ void  Window::request_repaint() {
 }
 
 void  Window::set_anim_fps(float fps) {
+    if (!std::isfinite(fps))
+        return;
     if (fps < 1.0f) fps = 1.0f;
     if (fps > 240.0f) fps = 240.0f;
-    impl->anim_budget_ms = uint32_t(1000.0f / fps + 0.5f);
-    if (impl->anim_budget_ms < 1) impl->anim_budget_ms = 1;
-    impl->move_budget_ms = impl->anim_budget_ms;
+    impl->anim_budget_us = std::max(1u, uint32_t(1000000.0f / fps + 0.5f));
+    impl->move_budget_us = impl->anim_budget_us;
+    impl->anim_fps_explicit = impl->move_fps_explicit = true;
 }
 
 void  Window::set_move_fps(float fps) {
+    if (!std::isfinite(fps))
+        return;
     if (fps < 1.0f) fps = 1.0f;
     if (fps > 240.0f) fps = 240.0f;
-    impl->move_budget_ms = uint32_t(1000.0f / fps + 0.5f);
-    if (impl->move_budget_ms < 1) impl->move_budget_ms = 1;
+    impl->move_budget_us = std::max(1u, uint32_t(1000000.0f / fps + 0.5f));
+    impl->move_fps_explicit = true;
 }
 
 void  Window::set_hover_skip(bool on) { impl->hover_skip = on; }
@@ -11922,6 +16538,8 @@ inline Fn dll_proc(HMODULE module, const char* name) {
 struct Win32State {
     Window::Impl* owner = nullptr;
     HWND hwnd = nullptr;
+    HMONITOR refresh_monitor = nullptr;
+    bool refresh_dirty = true;
     HICON icon_big = nullptr, icon_small = nullptr;
     std::wstring icon_path;
     std::wstring private_font_path;
@@ -11931,6 +16549,12 @@ struct Win32State {
     int pw = 0, ph = 0;
     bool tracking = false;
     bool has_backbuffer = false;
+    bool compact = false;
+    bool recorded = false;
+    DirectWriteTextRenderer* renderer = nullptr;
+    int rows = 0;
+    PaintList front, pending;
+    Canvas recording_bounds; // 仅供命中和裁剪计算，不持有像素。
     int caption_theme = -1;
     // 后备缓冲里装的是**当前尺寸下渲染过的**画面吗？
     // 重建缓冲（resize）后立刻变 false，渲染一帧后变 true。
@@ -11944,6 +16568,8 @@ struct Win32State {
     // ImmSetCandidateWindow 说了不算。所以想让候选窗贴着输入框，就得把组合窗
     // 整体上移它自己的高度，让它的**底边**落在框底（反正它已经被我们涂透明了）。
     int  ime_ghost_h = 0;
+    bool ime_positioned = false;
+    LONG ime_x = 0, ime_bottom = 0, ime_offset = 0;
 
     // 待消费的输入
     float mx = 0.0f, my = 0.0f;
@@ -11982,13 +16608,7 @@ inline void win_sync_caption_theme(Win32State* state, bool dark) {
 
 inline UINT win_dpi_of(HWND hwnd) {
     typedef UINT (WINAPI *PFN_GetDpiForWindow)(HWND);
-    static PFN_GetDpiForWindow fn = nullptr;
-    static bool tried = false;
-    if (!tried) {
-        tried = true;
-        HMODULE u = GetModuleHandleW(L"user32.dll");
-        if (u) fn = dll_proc<PFN_GetDpiForWindow>(u, "GetDpiForWindow");
-    }
+    static const auto fn = dll_proc<PFN_GetDpiForWindow>(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow");
     if (fn && hwnd) { UINT d = fn(hwnd); if (d) return d; }
     HDC dc = GetDC(nullptr);
     UINT d = UINT(GetDeviceCaps(dc, LOGPIXELSX));
@@ -12026,17 +16646,33 @@ inline void win_update_icons(Win32State* state, UINT dpi) {
         std::fprintf(stderr, "[aino] Cannot load icon at %u DPI\n", dpi);
 }
 
-inline void win_enable_dpi_awareness() {
-    typedef BOOL (WINAPI *PFN_SetProcessDpiAwarenessContext)(void*);
-    static bool done = false;
-    if (done) return;
-    done = true;
-    HMODULE u = GetModuleHandleW(L"user32.dll");
-    if (u) {
-        auto fn = dll_proc<PFN_SetProcessDpiAwarenessContext>(u, "SetProcessDpiAwarenessContext");
-        if (fn && fn(reinterpret_cast<void*>(static_cast<intptr_t>(-4)))) return;   // PER_MONITOR_AWARE_V2
-    }
-    SetProcessDPIAware();
+inline void win_enable_dpi_awareness(bool enabled) {
+    static std::once_flag once;
+    std::call_once(once, [enabled] {
+        if (!enabled) return;
+        using SetContext = BOOL (WINAPI*)(void*);
+        const auto fn = dll_proc<SetContext>(GetModuleHandleW(L"user32.dll"), "SetProcessDpiAwarenessContext");
+        if (fn && fn(reinterpret_cast<void*>(static_cast<intptr_t>(-4)))) return;
+        SetProcessDPIAware();
+    });
+}
+
+inline void win_size_hints(Win32State* s, DWORD style, UINT dpi) {
+    using AdjustForDpi = BOOL (WINAPI*)(LPRECT, DWORD, BOOL, DWORD, UINT);
+    static const auto adjust = dll_proc<AdjustForDpi>(GetModuleHandleW(L"user32.dll"), "AdjustWindowRectExForDpi");
+    auto physical = [&](int width, int height) {
+        RECT r{0, 0, MulDiv(width, int(dpi), 96), MulDiv(height, int(dpi), 96)};
+        if (adjust) adjust(&r, style, FALSE, 0, dpi);
+        else AdjustWindowRectEx(&r, style, FALSE, 0);
+        return r;
+    };
+    auto* o = s->owner;
+    const RECT minimum = physical(o->cfg.min_width, o->cfg.min_height);
+    const RECT maximum = physical(o->cfg.max_width, o->cfg.max_height);
+    o->min_pw = o->cfg.min_width > 0 ? minimum.right - minimum.left : 0;
+    o->min_ph = o->cfg.min_height > 0 ? minimum.bottom - minimum.top : 0;
+    o->max_pw = o->cfg.max_width > 0 ? maximum.right - maximum.left : 0;
+    o->max_ph = o->cfg.max_height > 0 ? maximum.bottom - maximum.top : 0;
 }
 
 inline int win_map_vk(WPARAM vk) {
@@ -12086,7 +16722,8 @@ inline void win_append_utf16(std::string& out, uint32_t& pending_high, uint32_t 
 
 inline void win_create_backbuffer(Win32State* s, int w, int h) {
     if (w <= 0 || h <= 0 || w > 16384 || h > 16384 || uint64_t(w) * uint64_t(h) > 16777216u) return;
-    if (s->pw == w && s->ph == h && s->has_backbuffer) return;
+    const int rows = s->compact ? std::min(h, paint_band_rows) : h;
+    if (s->pw == w && s->ph == h && s->rows == rows && s->has_backbuffer) return;
 
     HDC screen = GetDC(nullptr);
     if (!screen) return;
@@ -12096,7 +16733,7 @@ inline void win_create_backbuffer(Win32State* s, int w, int h) {
     BITMAPINFO bmi = {};
     bmi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
     bmi.bmiHeader.biWidth       = w;
-    bmi.bmiHeader.biHeight      = -h;          // top-down，跟我们的行序一致
+    bmi.bmiHeader.biHeight      = -rows;          // top-down，跟我们的行序一致
     bmi.bmiHeader.biPlanes      = 1;
     bmi.bmiHeader.biBitCount    = 32;
     bmi.bmiHeader.biCompression = BI_RGB;
@@ -12114,16 +16751,19 @@ inline void win_create_backbuffer(Win32State* s, int w, int h) {
 
     s->bits = bits;
     s->pw = w; s->ph = h;
+    s->rows = rows;
     s->has_backbuffer = true;
     s->bb_valid = false;      // 新缓冲是零填充的，没渲染过之前不许上屏
 
     Window::Impl* o = s->owner;
     o->canvas.px     = reinterpret_cast<uint8_t*>(bits);
     o->canvas.w      = w;
-    o->canvas.h      = h;
+    o->canvas.h      = rows;
     o->canvas.stride = w * 4;
     o->canvas.platform_dc = s->mem_dc;
     o->canvas.clear_clip();
+    s->recording_bounds.w = w;
+    s->recording_bounds.h = h;
     o->client_w = w;
     o->client_h = h;
 
@@ -12131,6 +16771,11 @@ inline void win_create_backbuffer(Win32State* s, int w, int h) {
     // 这时先把缓冲铺成主题底色，免得首帧出现前露一块黑。
     if (!o->render_fn) {
         const Color& bg = o->theme.window_bg;
+        if (s->compact) {
+            s->front.reset(bg, 0);
+            s->bb_valid = true;
+            return;
+        }
         uint8_t* p = reinterpret_cast<uint8_t*>(bits);
         const size_t n = size_t(w) * size_t(h);
         for (size_t i = 0; i < n; ++i, p += 4) {
@@ -12141,11 +16786,87 @@ inline void win_create_backbuffer(Win32State* s, int w, int h) {
     }
 }
 
+inline Rect win_bounds(const Win32State* s) {
+    return {0, 0, float(s->pw), float(s->ph)};
+}
+
+// 普通窗口持有完整 DIB；以文本编辑为主的窗口可从命令重建任意条带。
+inline void win_blit(Win32State* s, HDC dc, Rect area, bool redraw = false) {
+    if (!dc || !s->has_backbuffer) return;
+    area = area.intersect(win_bounds(s));
+    if (area.empty()) return;
+    const int x = int(std::floor(area.x)), right = int(std::ceil(area.right()));
+    const int top = int(std::floor(area.y)), bottom = int(std::ceil(area.bottom()));
+    for (int y = top; y < bottom; y += s->rows) {
+        const int h = std::min(s->rows, bottom - y);
+        Canvas cv = s->owner->canvas;
+        if (s->compact) cv.h = h;
+        if (redraw || s->compact)
+            s->front.paint(cv, *s->owner->text, s->compact ? y : 0,
+                           Rect(float(x), float(y), float(right - x), float(h)));
+        BitBlt(dc, x, y, right - x, h, s->mem_dc, x, s->compact ? 0 : y, SRCCOPY);
+        if (s->compact) GdiFlush();
+    }
+}
+
+inline void win_buffer_mode(Win32State* s, bool compact) {
+    if (compact == s->compact) return;
+    s->compact = compact;
+    win_create_backbuffer(s, s->pw, s->ph);
+    if (s->rows != (compact ? std::min(s->ph, paint_band_rows) : s->ph)) {
+        s->compact = !compact;
+        if (!compact) throw std::bad_alloc();
+    }
+    s->renderer->streaming(s->compact);
+}
+
+inline void win_expand_canvas(Win32State* s) {
+    auto* o = s->owner;
+    auto* ui = o->ui.impl;
+    const bool restore = s->compact && s->bb_valid;
+    win_buffer_mode(s, false);
+    ui->canvas = &o->canvas;
+    if (ui->recording || restore) {
+        const auto& list = ui->recording ? s->pending : s->front;
+        list.paint(o->canvas, *o->text, 0, win_bounds(s));
+        GdiFlush();
+    }
+    ui->recording = nullptr;
+    ui->recompute_clip();
+}
+
 inline void win_present(Win32State* s) {
     if (!s->has_backbuffer || !s->hwnd) return;
+    auto* ui = s->owner->ui.impl;
     HDC dc = GetDC(s->hwnd);
-    BitBlt(dc, 0, 0, s->pw, s->ph, s->mem_dc, 0, 0, SRCCOPY);
-    ReleaseDC(s->hwnd, dc);
+    ScopeExit release([&] { ReleaseDC(s->hwnd, dc); });
+    if (!ui->recording) {
+        if (s->compact) win_expand_canvas(s);
+        s->recorded = false;
+        win_blit(s, dc, win_bounds(s));
+        return;
+    }
+    std::swap(s->pending, s->front);
+    const auto& old = s->pending;
+    const auto& now = s->front;
+    // 独立编辑视口使用小条带；复杂页面保持全幅缓冲，以便直接复用滚动区像素。
+    win_buffer_mode(s, now.compact());
+    const auto damage = paint_damage(s->recorded && s->bb_valid ? &old : nullptr, now, s->pw, s->ph);
+    s->recorded = dc != nullptr;
+    if (damage.dy) {
+        const Rect r = damage.scroll_area;
+        RECT area{LONG(r.x), LONG(r.y), LONG(r.right()), LONG(r.bottom())};
+        if (GetUpdateRect(s->hwnd, nullptr, FALSE)
+            || ScrollWindowEx(s->hwnd, 0, damage.dy, &area, &area, nullptr, nullptr, 0) == ERROR) {
+            win_blit(s, dc, damage.bounds, true);
+            return;
+        }
+        if (!s->compact) {
+            GdiFlush();
+            damage.move(s->owner->canvas);
+        }
+    }
+    for (int i = 0; i < damage.count; ++i) win_blit(s, dc, damage.regions[i], true);
 }
 
 // 交互缩放进入 user32 模态循环时，主循环暂不执行。
@@ -12219,6 +16940,8 @@ struct ImmApi {
 inline void win_set_ime_pos(Win32State* s, float caret_x, float top, float bottom) {
     (void)top;
     if (!s || !s->hwnd) return;
+    if (s->ime_positioned && s->ime_x == LONG(caret_x) && s->ime_bottom == LONG(bottom)
+        && s->ime_offset == s->ime_ghost_h && s->owner->ui.impl->ime_comp.empty()) return;
     static ImmApi api;
     if (!api.ok) return;
     HIMC himc = api.get_ctx(s->hwnd);
@@ -12234,14 +16957,17 @@ inline void win_set_ime_pos(Win32State* s, float caret_x, float top, float botto
     cf.dwStyle = AINO_CFS_POINT;
     cf.ptCurrentPos.x = LONG(caret_x);
     cf.ptCurrentPos.y = LONG(bottom - float(ghost_h));
-    api.set_comp(himc, &cf);
+    const BOOL positioned = api.set_comp(himc, &cf);
 
     AinoCandidateFormW cd{};
     cd.dwIndex = 0;
     cd.dwStyle = AINO_CFS_CANDIDATEPOS;
     cd.ptCurrentPos.x = LONG(caret_x);
     cd.ptCurrentPos.y = LONG(bottom + 2.0f);
-    api.set_cand(himc, &cd);
+    s->ime_positioned = api.set_cand(himc, &cd) && positioned;
+    s->ime_x = LONG(caret_x);
+    s->ime_bottom = LONG(bottom);
+    s->ime_offset = ghost_h;
 
     api.rel_ctx(s->hwnd, himc);
 }
@@ -12308,6 +17034,9 @@ inline LRESULT CALLBACK win_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     }
     if (!s) return DefWindowProcW(h, m, w, l);
 
+    if (m == WM_IME_SETCONTEXT || m == WM_IME_STARTCOMPOSITION || m == WM_IME_ENDCOMPOSITION
+        || m == WM_INPUTLANGCHANGE || m == WM_KILLFOCUS) s->ime_positioned = false;
+
     switch (m) {
     case WM_ERASEBKGND:
         return 1;   // 我们自己整块重画，禁止系统擦背景（防闪烁）
@@ -12316,7 +17045,7 @@ inline LRESULT CALLBACK win_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         // 打印/截图（PrintWindow）走的路径 —— 直接把后备缓冲贴过去，
         // 顺带也支持了系统的窗口缩略图预览
         HDC dc = reinterpret_cast<HDC>(w);
-        if (s->has_backbuffer && dc) BitBlt(dc, 0, 0, s->pw, s->ph, s->mem_dc, 0, 0, SRCCOPY);
+        if (s->bb_valid) win_blit(s, dc, win_bounds(s));
         return 0;
     }
 
@@ -12326,8 +17055,8 @@ inline LRESULT CALLBACK win_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         // 缓冲尺寸失效时补绘一帧；有效缓冲在 WM_PAINT 中直接呈现，避免窗口暴露触发无效渲染。
         if (!s->bb_valid) win_render_sync(s);
         if (s->has_backbuffer && s->bb_valid) {
-            HDC dc = ps.hdc;
-            BitBlt(dc, 0, 0, s->pw, s->ph, s->mem_dc, 0, 0, SRCCOPY);
+            win_blit(s, ps.hdc, Rect::from_ltrb(float(ps.rcPaint.left), float(ps.rcPaint.top),
+                                                float(ps.rcPaint.right), float(ps.rcPaint.bottom)));
         }
         EndPaint(h, &ps);
         return 0;
@@ -12359,6 +17088,15 @@ inline LRESULT CALLBACK win_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         return 0;
     }
 
+    case WM_WINDOWPOSCHANGED:
+        if (s->refresh_monitor != MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST))
+            s->refresh_dirty = true;
+        break;
+    case WM_DISPLAYCHANGE:
+        s->refresh_dirty = true;
+        s->owner->need_frame = true;
+        break;
+
     case WM_MOUSEMOVE: {
         s->mx = float(GET_X_LPARAM(l));
         s->my = float(GET_Y_LPARAM(l));
@@ -12382,7 +17120,7 @@ inline LRESULT CALLBACK win_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
             return 0;
         }
         s->owner->need_frame = true;
-        s->owner->move_only = true;      // 只有指针移动触发（预算见 move_budget_ms）
+        s->owner->move_only = true; // 只有指针移动触发（预算见 move_budget_us）
         return 0;
     }
 
@@ -12539,6 +17277,7 @@ inline LRESULT CALLBACK win_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
 
     case WM_DPICHANGED: {
         s->owner->scale = float(HIWORD(w)) / 96.0f;
+        win_size_hints(s, DWORD(GetWindowLongPtrW(h, GWL_STYLE)), HIWORD(w));
         win_update_icons(s, HIWORD(w));
         RECT* r = reinterpret_cast<RECT*>(l);
         SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top,
@@ -12565,29 +17304,31 @@ inline LRESULT CALLBACK win_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return dw;
 }
 
+inline uint32_t win_refresh_budget_us(HWND hwnd);
+
 inline void w32_create(Window* self, const WindowConfig& cfg) {
     Window::Impl* o = self->impl;
     const int w = cfg.width > 0 ? cfg.width : 880;
     const int h = cfg.height > 0 ? cfg.height : 560;
     // high_dpi=false 时**不声明**DPI 感知，让系统整体缩放（字会糊但尺寸可控）。
     // 这是进程级开关，第一个窗口说了算 —— 文档里写明。
-    if (cfg.high_dpi) win_enable_dpi_awareness();
+    win_enable_dpi_awareness(cfg.high_dpi);
 
     Win32State* s = new Win32State();
     s->owner = o;
-    s->icon_path = to_wide(cfg.icon_path);
     o->native = s;
+    s->icon_path = to_wide(cfg.icon_path);
 
     // 字体文件：先注册进本进程（FR_PRIVATE，不污染别的程序），再按解析出的
     // 家族名排版。注册失败不致命 —— 家族名解析不到时上面已经退回 font_family。
     if (!cfg.font_path.empty()) {
         const std::wstring wp = to_wide(cfg.font_path);
         // 私有注册只影响本进程，不广播 WM_FONTCHANGE，避免被其它进程的窗口阻塞。
-        if (AddFontResourceExW(wp.c_str(), FR_PRIVATE, nullptr) > 0) s->private_font_path = wp;
+        s->private_font_path = wp;
+        if (AddFontResourceExW(wp.c_str(), FR_PRIVATE, nullptr) <= 0) s->private_font_path.clear();
     }
 
-    static bool class_registered = false;
-    if (!class_registered) {
+    static const bool class_registered = [] {
         WNDCLASSEXW wc = {};
         wc.cbSize        = sizeof(wc);
         wc.style         = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS | CS_OWNDC;
@@ -12599,9 +17340,9 @@ inline void w32_create(Window* self, const WindowConfig& cfg) {
                               IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED));
         wc.lpszClassName = L"AinoWindowClass";
         wc.hbrBackground = nullptr;
-        RegisterClassExW(&wc);
-        class_registered = true;
-    }
+        return RegisterClassExW(&wc) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
+    }();
+    if (!class_registered) { w32_destroy(self); return; }
 
     UINT sys_dpi = win_dpi_of(nullptr);
     o->scale = float(sys_dpi) / 96.0f;
@@ -12615,21 +17356,7 @@ inline void w32_create(Window* self, const WindowConfig& cfg) {
     AdjustWindowRectEx(&rc, style, FALSE, 0);
     const int win_w = rc.right - rc.left, win_h = rc.bottom - rc.top;
 
-    // 最小 / 最大：换算成**窗口**尺寸（含边框）存起来，WM_GETMINMAXINFO 直接用。
-    // 注意 AdjustWindowRectEx 对 min 是对称的：把客户区尺寸换成窗口尺寸即可。
-    o->min_pw = o->min_ph = o->max_pw = o->max_ph = 0;
-    if (cfg.min_width > 0 || cfg.min_height > 0) {
-        RECT r2 = {0, 0, LONG(float(cfg.min_width) * o->scale), LONG(float(cfg.min_height) * o->scale)};
-        AdjustWindowRectEx(&r2, style, FALSE, 0);
-        o->min_pw = r2.right - r2.left;
-        o->min_ph = r2.bottom - r2.top;
-    }
-    if (cfg.max_width > 0 || cfg.max_height > 0) {
-        RECT r3 = {0, 0, LONG(float(cfg.max_width) * o->scale), LONG(float(cfg.max_height) * o->scale)};
-        AdjustWindowRectEx(&r3, style, FALSE, 0);
-        o->max_pw = r3.right - r3.left;
-        o->max_ph = r3.bottom - r3.top;
-    }
+    win_size_hints(s, style, sys_dpi);
 
     int px = CW_USEDEFAULT, py = CW_USEDEFAULT;
     if (cfg.center) {
@@ -12652,19 +17379,25 @@ inline void w32_create(Window* self, const WindowConfig& cfg) {
     }
 
     o->scale = float(win_dpi_of(hwnd)) / 96.0f;
+    o->display_refresh(1000000.0 / detail::win_refresh_budget_us(hwnd));
+    s->refresh_monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    s->refresh_dirty = false;
+    win_size_hints(s, style, win_dpi_of(hwnd));
 
     // 内嵌资源与显式 .ico 都按当前窗口 DPI 分别设置大小图标。
     win_update_icons(s, win_dpi_of(hwnd));
 
-    DirectWriteTextRenderer* tr = new DirectWriteTextRenderer(cfg.font_path);
-    tr->init(o->scale, o->theme.font_family, o->theme.font_family_mono);
+    auto* tr = new DirectWriteTextRenderer(cfg.font_path);
+    s->renderer = tr;
     o->text = tr;
+    tr->init(o->scale, o->theme.font_family, o->theme.font_family_mono);
     o->ui.impl->text = tr;
 
     RECT cr;
     GetClientRect(hwnd, &cr);
     win_create_backbuffer(s, cr.right - cr.left, cr.bottom - cr.top);
     o->ui.impl->canvas = &o->canvas;
+    o->ui.impl->expand_canvas = [s] { win_expand_canvas(s); };
 
     ShowWindow(hwnd, SW_SHOW);
     UpdateWindow(hwnd);
@@ -12750,6 +17483,19 @@ inline uint64_t win_ticks_us() {
     return uint64_t(double(c.QuadPart) * 1e6 / double(freq.QuadPart));
 }
 
+inline uint32_t win_refresh_budget_us(HWND hwnd) {
+    HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFOEXW info{};
+    info.cbSize = sizeof(info);
+    DEVMODEW mode{};
+    mode.dmSize = sizeof(mode);
+    if (monitor && GetMonitorInfoW(monitor, &info) &&
+        EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode) && mode.dmDisplayFrequency >= 24 &&
+        mode.dmDisplayFrequency <= 1000)
+        return std::max(1u, uint32_t(1000000.0 / mode.dmDisplayFrequency + .5));
+    return 16667;
+}
+
 // 高精度睡眠。
 //
 // Sleep 的实际等待时间受系统时钟粒度影响，不适合补足短帧预算。
@@ -12765,9 +17511,11 @@ struct WinPreciseTimer {
         if (!h) h = CreateWaitableTimerW(nullptr, FALSE, nullptr);
     }
     ~WinPreciseTimer() { if (h) CloseHandle(h); }
-    HANDLE arm_ms(int milliseconds) {
-        if (!h || milliseconds <= 0) return nullptr;
-        LARGE_INTEGER due{}; due.QuadPart = -LONGLONG(milliseconds) * 10000;
+    HANDLE arm_us(int64_t microseconds) {
+        if (!h || microseconds <= 0)
+            return nullptr;
+        LARGE_INTEGER due{};
+        due.QuadPart = -LONGLONG(microseconds) * 10;
         return SetWaitableTimer(h, &due, 0, nullptr, nullptr, FALSE) ? h : nullptr;
     }
 };
@@ -12787,12 +17535,12 @@ inline void win_frame_log(Window::Impl* o, uint64_t render_us) {
         std::FILE* out = o->frame_log_out ? o->frame_log_out.get() : stderr;
         const double n = double(o->frame_log_n);
         std::fprintf(out,
-            "[aino] 60 帧  渲染均 %.2f ms  最差 %.2f ms  (预算 %.0f ms)\n"
-            "        取输入 %.2f | 绘制 %.2f | 收尾 %.2f | 上屏 %.2f  (ms)\n",
-            double(o->frame_log_sum) / n / 1000.0, double(o->frame_log_worst) / 1000.0,
-            double(o->anim_budget_ms),
-            double(o->t_feed) / n / 1000.0, double(o->t_cb) / n / 1000.0,
-            double(o->t_end) / n / 1000.0, double(o->t_present) / n / 1000.0);
+                     "[aino] 60 帧  渲染均 %.2f ms  最差 %.2f ms  (预算 %.0f ms)\n"
+                     "        取输入 %.2f | 构建 %.2f | 收尾 %.2f | 光栅化与上屏 %.2f  (ms)\n",
+                     double(o->frame_log_sum) / n / 1000.0, double(o->frame_log_worst) / 1000.0,
+                     double(o->anim_budget_us) / 1000.0, double(o->t_feed) / n / 1000.0,
+                     double(o->t_cb) / n / 1000.0, double(o->t_end) / n / 1000.0,
+                     double(o->t_present) / n / 1000.0);
         if (o->ui.impl->prof_on) {
             // 分项。注意 draw_text 内部会调 fill_rect（下划线、底色），所以 fill
             // 里含着一部分文字时间；看"谁是大头"足够，别当严格互斥的分解看。
@@ -12849,6 +17597,12 @@ bool Window::poll() {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
+    if (s->refresh_dirty) {
+        o->display_refresh(1000000.0 / detail::win_refresh_budget_us(s->hwnd));
+        s->refresh_monitor = MonitorFromWindow(s->hwnd, MONITOR_DEFAULTTONEAREST);
+        s->refresh_dirty = false;
+        o->next_frame_at = {};
+    }
     return o->running;
 }
 
@@ -12862,13 +17616,11 @@ void Window::render() {
     // 帧间隔基准必须是**每个窗口自己的**。写成函数内 static 时，两个窗口在同一
     // 进程里会轮流改写它：A 画完置为 t，B 紧接着画 → dt ≈ 0；再下一次 A 的 dt
     // 变成两帧之和。表现是子窗口的 spinner / 光标闪烁顿得没有规律。
-    uint64_t now = detail::win_ticks_ms();
-    float dt = o->last_frame_ms ? float(now - o->last_frame_ms) / 1000.0f : (1.0f / 60.0f);
+    float dt = o->frame_delta();
     if (dt > 0.25f) {
         o->ui.impl->caret_blink += dt - 0.25f; // 闪烁按真实时间推进，动画仍限制大步长。
         dt = 0.25f;
     }
-    o->last_frame_ms = now;
 
     const bool prof = o->frame_log;
     uint64_t p0 = prof ? detail::win_ticks_us() : 0;
@@ -12884,6 +17636,13 @@ void Window::render() {
         if (o->ui.impl->frame_open) { o->ui.impl->abort_frame(); o->need_frame = true; }
     });
     Ui& ui = o->ui;
+    // 只有 clear 后才可独立重放本帧。未清屏的帧允许继续在上一帧上叠画。
+    ui.impl->paint_list = o->render_fn ? &s->pending : nullptr;
+    if (s->compact) ui.impl->canvas = &s->recording_bounds;
+    detail::ScopeExit finish_recording([&] {
+        ui.impl->recording = ui.impl->paint_list = nullptr;
+        ui.impl->canvas = &o->canvas;
+    });
     ui.begin_frame(float(s->pw) / o->scale, float(s->ph) / o->scale, dt, o->scale);
     if (o->frame_cb_ptr) o->frame_cb_ptr();
     // 组字期间开一个 20 ms 的低频计时器压住输入法的浮动组合窗。
@@ -12893,6 +17652,7 @@ void Window::render() {
     // 转起来时才被合成，而我们的循环没帧就阻塞在 WaitMessage 里 —— 那种情况下
     // 它一次都不会来。线程计时器的 WM_TIMER 是**真入队**的，能把 WaitMessage 叫醒，
     // 在 poll() 里消费（见 Window::poll）。
+    if (!o->ui.impl->ime_owner) s->ime_positioned = false;
     if (o->ui.impl->ime_owner && !o->ui.impl->ime_comp.empty()) {
         // 无关联窗口的计时器由系统分配 ID，保存 SetTimer 返回值以匹配 WM_TIMER。
         if (!s->ime_timer) s->ime_timer = SetTimer(nullptr, detail::AINO_IME_TIMER_ID, 20, nullptr);
@@ -12913,9 +17673,9 @@ void Window::render() {
     if (prof) {
         uint64_t p3 = detail::win_ticks_us();
         o->t_feed += pa - p0;      // 取输入
-        o->t_cb += p1 - pa;        // begin_frame + 用户帧回调（即真正的绘制）
+        o->t_cb += p1 - pa;        // begin_frame + 用户帧回调（含绘制命令记录）
         o->t_end += p2 - p1;       // end_frame（延迟浮层等）
-        o->t_present += p3 - p2;   // 上屏
+        o->t_present += p3 - p2;   // 命令重放与上屏
     }
 }
 
@@ -12970,19 +17730,19 @@ bool Window::try_set_clipboard(const std::string& text) {
 std::string Window::clipboard() const {
     std::string out;
     if (!detail::clipboard_open_retry()) return out;
+    detail::ScopeExit close_clipboard([] { CloseClipboard(); });
     if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) {
         const wchar_t* p = reinterpret_cast<const wchar_t*>(GlobalLock(h));
         if (p) {
+            detail::ScopeExit unlock([&] { GlobalUnlock(h); });
             // 规范要求 NUL 结尾，但真有程序不给 —— 用 GlobalSize 兜个上限，
             // 免得 std::wstring(p) 一路读出去踩到未映射页。
             const size_t cap = GlobalSize(h) / sizeof(wchar_t);
             size_t n = 0;
             while (n < cap && p[n]) ++n;
             out = detail::from_wide(std::wstring(p, n));
-            GlobalUnlock(h);
         }
     }
-    CloseClipboard();
     return out;
 }
 
@@ -13744,7 +18504,7 @@ private:
                  float size, int weight, const Color& c, const Rect& clip, bool mono) {
         Font* f = font(size, weight, mono);
         if (!f) return false;
-        const int baseline = int(y_top + 0.5f) + f->asc;
+        const int baseline = int(std::floor(y_top + 0.5f)) + f->asc;
         int pen = int(x * 64.0f + 0.5f);        // 26.6 定点，避免逐字累积误差
         const bool use_clip = clip.w >= 0.0f;
         size_t i = 0;
@@ -13829,7 +18589,7 @@ private:
             // 1bit Pixmap 里 bit=1 的像素就是字形覆盖到的地方（core X 字体没有
             // 灰度，所以覆盖率只有 0/1 —— 这也是"点阵"的由来）。
             const int ox = int(x) - 1;      // pixmap 第 0 列对应 x-1
-            const int oy = int(y_top) - 1;
+            const int oy = int(std::floor(y_top)) - 1;
             const bool use_clip = clip.w >= 0.0f;
             for (int gy = 0; gy < th; ++gy) {
                 const int py = oy + gy;
@@ -13950,6 +18710,7 @@ struct X11State {
     ::Window win = 0;
     GC gc = nullptr;
     XImage* img = nullptr;
+    PaintHistory paint;
     std::vector<uint8_t> buffer;
     Atom wm_delete = 0, wm_protocols = 0; // WM_PROTOCOLS 不是预定义 atom，需要 Intern
     XIM im = nullptr;
@@ -13974,6 +18735,7 @@ struct X11State {
     WindowConfig config;
 
     std::string clipboard_text, clipboard_received;
+    ::Window clipboard_requestor = 0;
     bool clipboard_waiting = false, clipboard_done = false, clipboard_ok = false, clipboard_incr = false;
     Atom clipboard_property = 0, clipboard_selection = 0, clipboard_utf8 = 0, clipboard_increment = 0;
     struct ClipboardSend {
@@ -13991,6 +18753,8 @@ struct X11State {
     float wheel = 0.0f;
     int   clicks = 0;
     std::string text_in;
+    unsigned char key_repeat[KEY_COUNT] = {};
+    bool detectable_repeat = false;
     bool  key_down[KEY_COUNT] = {};
     bool  key_pressed[KEY_COUNT] = {};
     bool  key_ctrl[KEY_COUNT]  = {};
@@ -14034,11 +18798,32 @@ inline void x11_clipboard_atoms(X11State* s) {
     s->clipboard_increment = XInternAtom(s->dpy, "INCR", False);
     s->clipboard_property = XInternAtom(s->dpy, "AINO_CLIPBOARD", False);
 }
+inline void x11_end_clipboard_receive(X11State* s) {
+    s->clipboard_waiting = false;
+    if (s->clipboard_requestor) XDestroyWindow(s->dpy, s->clipboard_requestor);
+    s->clipboard_requestor = 0;
+}
+inline bool x11_begin_clipboard_receive(X11State* s) {
+    x11_end_clipboard_receive(s);
+    // A new requestor XID isolates late SelectionNotify/INCR replies without
+    // creating unbounded server-side Atoms. Cancellation destroys the old target.
+    s->clipboard_requestor = XCreateWindow(s->dpy, DefaultRootWindow(s->dpy), 0, 0, 1, 1,
+        0, 0, InputOnly, CopyFromParent, 0, nullptr);
+    if (!s->clipboard_requestor) return false;
+    XSelectInput(s->dpy, s->clipboard_requestor, PropertyChangeMask);
+    s->clipboard_received.clear();
+    s->clipboard_done = s->clipboard_ok = s->clipboard_incr = false;
+    s->clipboard_waiting = true;
+    XConvertSelection(s->dpy, s->clipboard_selection, s->clipboard_utf8,
+        s->clipboard_property, s->clipboard_requestor, CurrentTime);
+    XFlush(s->dpy);
+    return true;
+}
 inline Bool x11_clipboard_filter(Display*, XEvent* e, XPointer arg) {
     auto* s = reinterpret_cast<X11State*>(arg);
     if (e->type == SelectionRequest || e->type == SelectionNotify || e->type == SelectionClear) return True;
     if (e->type != PropertyNotify) return False;
-    if (e->xproperty.window == s->win && e->xproperty.atom == s->clipboard_property) return True;
+    if (e->xproperty.window == s->clipboard_requestor && e->xproperty.atom == s->clipboard_property) return True;
     for (const auto& send : s->clipboard_sends)
         if (send.window == e->xproperty.window && send.property == e->xproperty.atom) return True;
     return False;
@@ -14113,16 +18898,18 @@ inline bool x11_clipboard_event(X11State* s, XEvent& event) {
         }
     }
     const bool notify = event.type == SelectionNotify && s->clipboard_waiting
-        && event.xselection.requestor == s->win && event.xselection.selection == selection;
+        && event.xselection.requestor == s->clipboard_requestor && event.xselection.selection == selection
+        && event.xselection.target == utf8
+        && (!event.xselection.property || event.xselection.property == s->clipboard_property);
     const bool next = event.type == PropertyNotify && s->clipboard_waiting && s->clipboard_incr
-        && event.xproperty.window == s->win && event.xproperty.atom == s->clipboard_property
+        && event.xproperty.window == s->clipboard_requestor && event.xproperty.atom == s->clipboard_property
         && event.xproperty.state == PropertyNewValue;
     if (!notify && !next) return false;
     if (notify && !event.xselection.property) { s->clipboard_done = true; return true; }
     Atom type = 0; int format = 0;
     unsigned long count = 0, remaining = 0;
     unsigned char* data = nullptr;
-    const int rc = XGetWindowProperty(s->dpy, s->win, s->clipboard_property, 0, long(limit / 4),
+    const int rc = XGetWindowProperty(s->dpy, s->clipboard_requestor, s->clipboard_property, 0, long(limit / 4),
         True, AnyPropertyType, &type, &format, &count, &remaining, &data);
     ScopeExit release([&] { if (data) XFree(data); });
     if (rc != Success || remaining || (type != incr && (format != 8 || type != utf8))) {
@@ -14133,7 +18920,7 @@ inline bool x11_clipboard_event(X11State* s, XEvent& event) {
             s->clipboard_done = true; return true;
         }
         s->clipboard_incr = true;
-        XDeleteProperty(s->dpy, s->win, s->clipboard_property);
+        XDeleteProperty(s->dpy, s->clipboard_requestor, s->clipboard_property);
     } else if (count <= limit - s->clipboard_received.size()) {
         if (count) s->clipboard_received.append(reinterpret_cast<const char*>(data), size_t(count));
         if (!s->clipboard_incr || !count) { s->clipboard_ok = true; s->clipboard_done = true; }
@@ -14333,25 +19120,27 @@ inline void x11_sync_done(X11State* s) {
                  s->sync_extended ? (target | 1) + 1 : target);
 }
 
-inline void x11_create_backbuffer(X11State* s, int w, int h) {
+inline void x11_create_backbuffer(X11State* s, int w, int h, bool compact = false) {
     if (w <= 0 || h <= 0 || w > 16384 || h > 16384 || uint64_t(w) * h > 16777216u) return;
-    if (s->pw == w && s->ph == h && s->img) return;
+    const int rows = compact ? std::min(h, paint_band_rows) : h;
+    if (s->pw == w && s->ph == h && s->img && s->img->height == rows) return;
 
     XWindowAttributes wa{};
     if (!XGetWindowAttributes(s->dpy, s->win, &wa)) return;
-    std::vector<uint8_t> buffer(size_t(w) * size_t(h) * 4u, 0);
+    std::vector<uint8_t> buffer(size_t(w) * size_t(rows) * 4u, 0);
     XImage* image = XCreateImage(s->dpy, wa.visual, unsigned(wa.depth), ZPixmap, 0,
-                          reinterpret_cast<char*>(buffer.data()), unsigned(w), unsigned(h),
+                          reinterpret_cast<char*>(buffer.data()), unsigned(w), unsigned(rows),
                           32, w * 4);
     if (!image) return;
     if (s->img) { s->img->data = nullptr; XDestroyImage(s->img); }
+    if (s->pw != w || s->ph != h) s->paint.valid = false;
     s->buffer.swap(buffer);
     s->img = image;
     s->pw = w; s->ph = h;
 
     Window::Impl* o = s->owner;
     o->canvas.px = s->buffer.data();
-    o->canvas.w = w; o->canvas.h = h;
+    o->canvas.w = w; o->canvas.h = rows;
     o->canvas.stride = w * 4;
     o->canvas.platform_dc = s->dpy;
     o->canvas.platform_gc = s->gc;
@@ -14365,9 +19154,41 @@ inline bool x11_events_queued(X11State* s) {
     return s && s->dpy && XEventsQueued(s->dpy, QueuedAfterFlush) > 0;
 }
 
-inline void x11_present(X11State* s) {
-    if (!s->img) return;
-    XPutImage(s->dpy, s->win, s->gc, s->img, 0, 0, 0, 0, unsigned(s->pw), unsigned(s->ph));
+inline void x11_expand(X11State* s, bool clear) {
+    if (s->img->height == s->ph) return;
+    x11_create_backbuffer(s, s->pw, s->ph);
+    if (s->img->height != s->ph) throw std::bad_alloc();
+    if (!clear) s->paint.front.paint(s->owner->canvas, *s->owner->text, 0, s->paint.bounds());
+}
+
+inline void x11_present(X11State* s, PaintFrame& frame) {
+    auto* o = s->owner;
+    PaintDamage damage{};
+    if (!frame.finish(damage)) {
+        XPutImage(s->dpy, s->win, s->gc, s->img, 0, 0, 0, 0, unsigned(s->pw), unsigned(s->ph));
+    } else {
+        const auto& list = s->paint.front;
+        const bool was_compact = s->img->height < s->ph;
+        if (was_compact != (list.compact() && s->ph > paint_band_rows))
+            x11_create_backbuffer(s, s->pw, s->ph, list.compact());
+        const bool compact = s->img->height < s->ph;
+        if (was_compact && !compact) damage = paint_damage(nullptr, list, s->pw, s->ph);
+        if (damage.dy) {
+            const Rect r = damage.overlap();
+            XCopyArea(s->dpy, s->win, s->win, s->gc, int(r.x), int(r.y) - damage.dy,
+                      unsigned(r.w), unsigned(r.h), int(r.x), int(r.y));
+            if (!compact) damage.move(o->canvas);
+        }
+        for (int i = 0; i < damage.count; ++i) {
+            const Rect r = damage.regions[i];
+            for (int y = int(r.y); y < int(r.bottom()); y += s->img->height) {
+                const int h = std::min(s->img->height, int(r.bottom()) - y);
+                list.paint(o->canvas, *o->text, compact ? y : 0, Rect(r.x, float(y), r.w, float(h)));
+                XPutImage(s->dpy, s->win, s->gc, s->img, int(r.x), compact ? 0 : y,
+                          int(r.x), y, unsigned(r.w), unsigned(h));
+            }
+        }
+    }
     XFlush(s->dpy);
 }
 
@@ -14402,13 +19223,13 @@ inline void x11_feed_input(X11State* s) {
     in.click_count = s->clicks;
     in.text_input = s->text_in;
     for (int i = 0; i < KEY_COUNT; ++i) {
-        in.key_down[i] = s->key_down[i]; in.key_pressed[i] = s->key_pressed[i];
+        in.key_down[i] = s->key_down[i]; in.key_pressed[i] = s->key_pressed[i]; in.key_repeat[i] = s->key_repeat[i];
         in.key_ctrl[i] = s->key_ctrl[i]; in.key_shift[i] = s->key_shift[i]; in.key_alt[i] = s->key_alt[i];
     }
     in.dragging = s->btn_down[0];
     for (int i = 0; i < 3; ++i) { s->btn_pressed[i] = false; s->btn_released[i] = false; }
     s->wheel = 0.0f; s->clicks = 0; s->text_in.clear();
-    for (int i = 0; i < KEY_COUNT; ++i) s->key_pressed[i] = false;
+    for (int i = 0; i < KEY_COUNT; ++i) { s->key_pressed[i] = false; s->key_repeat[i] = 0; }
 }
 
 inline std::vector<unsigned char> x11_property(Display* dpy, ::Window win, Atom name, Atom expected) {
@@ -14489,24 +19310,118 @@ inline void x11_refresh_scale(X11State* s) {
     o->need_frame = true;
 }
 
+inline double x11_display_refresh(Display* display, ::Window window) {
+    // Runtime RandR ABI keeps the single-header library free of a link-time
+    // libXrandr dependency. Query only at creation/configuration, never at idle.
+    struct Mode {
+        XID id;
+        unsigned int width, height;
+        unsigned long dot_clock;
+        unsigned int h_start, h_end, h_total, h_skew, v_start, v_end, v_total;
+        char* name;
+        unsigned int name_length;
+        unsigned long flags;
+    };
+    struct Resources {
+        Time timestamp, config_timestamp;
+        int ncrtc;
+        XID* crtcs;
+        int noutput;
+        XID* outputs;
+        int nmode;
+        Mode* modes;
+    };
+    struct Crtc {
+        Time timestamp;
+        int x, y;
+        unsigned int width, height;
+        XID mode;
+        unsigned short rotation;
+        int noutput;
+        XID* outputs;
+        unsigned short rotations;
+        int npossible;
+        XID* possible;
+    };
+    struct Api {
+        void* lib = dlopen("libXrandr.so.2", RTLD_LAZY | RTLD_LOCAL);
+        Resources* (*resources)(Display*, ::Window) =
+            lib ? reinterpret_cast<decltype(resources)>(dlsym(lib, "XRRGetScreenResourcesCurrent")) : nullptr;
+        void (*free_resources)(Resources*) =
+            lib ? reinterpret_cast<decltype(free_resources)>(dlsym(lib, "XRRFreeScreenResources")) : nullptr;
+        Crtc* (*crtc)(Display*, Resources*,
+                      XID) = lib ? reinterpret_cast<decltype(crtc)>(dlsym(lib, "XRRGetCrtcInfo")) : nullptr;
+        void (*free_crtc)(Crtc*) = lib ? reinterpret_cast<decltype(free_crtc)>(dlsym(lib, "XRRFreeCrtcInfo"))
+                                       : nullptr;
+        ~Api() {
+            if (lib)
+                dlclose(lib);
+        }
+    };
+    static Api api;
+    if (!api.resources || !api.free_resources || !api.crtc || !api.free_crtc)
+        return 60;
+    const auto root = DefaultRootWindow(display);
+    Resources* resources = api.resources(display, root);
+    if (!resources)
+        return 60;
+    XWindowAttributes attributes{};
+    int x = 0, y = 0;
+    ::Window child = 0;
+    XGetWindowAttributes(display, window, &attributes);
+    XTranslateCoordinates(display, window, root, 0, 0, &x, &y, &child);
+    double hz = 60;
+    int64_t best = -1;
+    for (int i = 0; i < resources->ncrtc; ++i) {
+        Crtc* crtc = api.crtc(display, resources, resources->crtcs[i]);
+        if (!crtc)
+            continue;
+        const int64_t overlap =
+            int64_t(std::max(0, std::min(x + attributes.width, crtc->x + int(crtc->width)) -
+                                    std::max(x, crtc->x))) *
+            std::max(0, std::min(y + attributes.height, crtc->y + int(crtc->height)) - std::max(y, crtc->y));
+        if (crtc->mode && overlap > best) {
+            for (int j = 0; j < resources->nmode; ++j) {
+                const auto& mode = resources->modes[j];
+                if (mode.id != crtc->mode || !mode.h_total || !mode.v_total || !mode.dot_clock)
+                    continue;
+                hz = double(mode.dot_clock) / double(mode.h_total) / double(mode.v_total);
+                if (mode.flags & 16u)
+                    hz *= 2;
+                if (mode.flags & 32u)
+                    hz *= .5;
+                best = overlap;
+                break;
+            }
+        }
+        api.free_crtc(crtc);
+    }
+    api.free_resources(resources);
+    return hz;
+}
+
 inline bool x11_handle(X11State* s, XEvent& e) {
     if (x11_clipboard_event(s, e)) return true;
     Window::Impl* o = s->owner;
     // XIM 先消费组字按键及协议事件，避免拼音同时落入正文和快捷键。
     if (XFilterEvent(&e, None)) { o->need_frame = true; return true; }
     switch (e.type) {
+    case GraphicsExpose: // XCopyArea 的源区域被其它窗口遮挡
     case Expose:
+        s->paint.valid = false;
         o->need_frame = true;
         break;
     case ConfigureNotify:
         if (e.xconfigure.window != s->win) break;
         {
+            if (!o->anim_fps_explicit || !o->move_fps_explicit)
+                o->display_refresh(x11_display_refresh(s->dpy, s->win));
             // 尺寸真的变了就不等出帧预算：服务器已经用背景色重铺了整窗，这一帧
             // 每晚一毫秒就多露一毫秒底色。Windows 后端在 WM_SIZE 里同步出帧同理。
             const bool resized = s->pw != e.xconfigure.width || s->ph != e.xconfigure.height;
             if (x11_trace_on() && resized)
                 x11_trace("configure %dx%d", e.xconfigure.width, e.xconfigure.height);
-            x11_create_backbuffer(s, e.xconfigure.width, e.xconfigure.height);
+            if (resized) x11_create_backbuffer(s, e.xconfigure.width, e.xconfigure.height);
             s->sync_configured = true;
             o->need_frame = true;
             if (resized)
@@ -14545,7 +19460,7 @@ inline bool x11_handle(X11State* s, XEvent& e) {
                 s->key_ctrl[k]  = s->key_down[KEY_CTRL];
                 s->key_shift[k] = s->key_down[KEY_SHIFT];
                 s->key_alt[k]   = s->key_down[KEY_ALT];
-            }
+            } else if (s->key_repeat[k] < 255) ++s->key_repeat[k];
             s->key_down[k] = true;
         }
         if (s->ic) {
@@ -14572,6 +19487,12 @@ inline bool x11_handle(X11State* s, XEvent& e) {
         break;
     }
     case KeyRelease: {
+        if (!s->detectable_repeat && XEventsQueued(s->dpy, QueuedAfterReading)) {
+            XEvent next{};
+            XPeekEvent(s->dpy, &next);
+            if (next.type == KeyPress && next.xkey.window == e.xkey.window && next.xkey.keycode == e.xkey.keycode
+                && next.xkey.time == e.xkey.time && next.xkey.window == e.xkey.window) break;
+        }
         KeySym ks = XLookupKeysym(&e.xkey, 0);
         int k = x11_map_keysym(ks);
         if (k > 0 && k < KEY_COUNT) s->key_down[k] = false;
@@ -14617,7 +19538,9 @@ inline bool x11_handle(X11State* s, XEvent& e) {
         s->window_focused = false;
         if (s->ic && s->im_focused) { XUnsetICFocus(s->ic); s->im_focused = false; }
         for (int i = 0; i < 3; ++i) s->btn_down[i] = s->btn_pressed[i] = s->btn_released[i] = false;
-        for (int i = 0; i < KEY_COUNT; ++i) s->key_down[i] = false;
+        for (int i = 0; i < KEY_COUNT; ++i) {
+            s->key_down[i] = s->key_pressed[i] = false; s->key_repeat[i] = 0;
+        }
         o->ui.impl->active = 0;
         o->need_frame = true;
         break;
@@ -14653,9 +19576,9 @@ inline void x11_set_title(Display* dpy, ::Window win, const std::string& utf8) {
 inline void x11_create(Window* self, const WindowConfig& cfg) {
     Window::Impl* o = self->impl;
     X11State* s = new X11State();
-    s->config = cfg;
     s->owner = o;
     o->native = s;
+    s->config = cfg;
 
     setlocale(LC_ALL, "");
     s->dpy = XOpenDisplay(nullptr);
@@ -14740,6 +19663,8 @@ inline void x11_create(Window* self, const WindowConfig& cfg) {
                  PropertyChangeMask | ExposureMask | StructureNotifyMask | PointerMotionMask |
                  ButtonPressMask | ButtonReleaseMask | KeyPressMask | KeyReleaseMask |
                  EnterWindowMask | LeaveWindowMask | FocusChangeMask);
+    Bool detectable = False;
+    if (XkbSetDetectableAutoRepeat(s->dpy, True, &detectable)) s->detectable_repeat = detectable != False;
     s->wm_delete = XInternAtom(s->dpy, "WM_DELETE_WINDOW", False);
     s->wm_protocols = XInternAtom(s->dpy, "WM_PROTOCOLS", False);
     x11_init_sync(s);
@@ -14797,12 +19722,13 @@ inline void x11_create(Window* self, const WindowConfig& cfg) {
     XFlush(s->dpy);
 
     UnixTextRenderer* tr = new UnixTextRenderer();
+    o->text = tr;
     tr->init(o->scale, o->theme.font_family, o->theme.font_family_mono);
     tr->set_drawable(s->dpy, s->win, s->gc);
-    o->text = tr;
     o->ui.impl->text = tr;
 
     x11_create_backbuffer(s, w, h);
+    o->display_refresh(x11_display_refresh(s->dpy, s->win));
     o->ui.impl->canvas = &o->canvas;
     o->need_frame = true;
     x11_clipboard_windows().push_back(s);
@@ -14852,18 +19778,15 @@ void Window::render() {
     if (!s || !s->img) return;
 
     if (o->ui.impl->frame_open) { o->need_frame = true; return; }
-    timespec ts{};
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    uint64_t now = uint64_t(ts.tv_sec) * 1000u + uint64_t(ts.tv_nsec / 1000000);
-    float dt = o->last_frame_ms ? float(now - o->last_frame_ms) / 1000.0f : (1.0f / 60.0f);
+    float dt = o->frame_delta();
     if (dt > 0.25f) { o->ui.impl->caret_blink += dt - 0.25f; dt = 0.25f; }
-    o->last_frame_ms = now;
 
     detail::x11_feed_input(s);
     o->need_frame = false;   // 同 Windows：帧前清，帧内 repaint() 可再次置位
     detail::ScopeExit frame_cleanup([o] {
         if (o->ui.impl->frame_open) { o->ui.impl->abort_frame(); o->need_frame = true; }
     });
+    detail::PaintFrame paint(o, s->paint, [s](bool clear) { detail::x11_expand(s, clear); });
     Ui& ui = o->ui;
     ui.begin_frame(float(s->pw) / o->scale, float(s->ph) / o->scale, dt, o->scale);
     if (o->frame_cb_ptr) o->frame_cb_ptr();
@@ -14873,7 +19796,7 @@ void Window::render() {
     // 先换背景再提交：之后任何一次尺寸变化，服务器补的都是这一帧的页面底色。
     // 不走 clear() 自己铺底的页面跟随主题，免得深色主题下被换回白色。
     detail::x11_update_background(s, ui.impl->clear_used ? ui.impl->clear_color : ui.theme().window_bg);
-    detail::x11_present(s);
+    detail::x11_present(s, paint);
     detail::x11_sync_done(s);
     detail::x11_apply_cursor(s);
 }
@@ -14904,14 +19827,8 @@ std::string Window::clipboard() const {
     const auto owner = XGetSelectionOwner(s->dpy, s->clipboard_selection);
     if (!owner) return {};
     if (owner == s->win) return s->clipboard_text;
-    s->clipboard_received.clear(); s->clipboard_done = s->clipboard_ok = s->clipboard_incr = false;
-    s->clipboard_waiting = true;
-    detail::ScopeExit reset([&] {
-        s->clipboard_waiting = false; XDeleteProperty(s->dpy, s->win, s->clipboard_property);
-    });
-    XConvertSelection(s->dpy, s->clipboard_selection, s->clipboard_utf8,
-        s->clipboard_property, s->win, CurrentTime);
-    XFlush(s->dpy);
+    if (!detail::x11_begin_clipboard_receive(s)) return {};
+    detail::ScopeExit reset([&] { detail::x11_end_clipboard_receive(s); });
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     while (!s->clipboard_done && std::chrono::steady_clock::now() < deadline) {
         // 同线程的选区 owner 可能在另一个 Display 连接上；一起服务协议以免互等超时。
@@ -15787,17 +20704,27 @@ struct WaylandState {
     wl::Proxy *viewporter = nullptr, *viewport = nullptr, *fractional_manager = nullptr, *fractional = nullptr;
     wl::Proxy *decoration_manager = nullptr, *decoration = nullptr, *cursor_surface = nullptr;
     uint32_t seat_name = 0, compositor_name = 0, shm_name = 0, shell_name = 0;
-    struct Output { wl::Proxy* proxy = nullptr; int scale = 1; uint32_t name = 0; bool entered = false; };
+    struct Output {
+        wl::Proxy* proxy = nullptr;
+        int scale = 1;
+        uint32_t name = 0;
+        bool entered = false;
+        int refresh_mhz = 60000;
+    };
     std::list<Output> outputs;
     struct Buffer {
         wl::Proxy* proxy = nullptr;
         void* pixels = MAP_FAILED;
         size_t bytes = 0;
         int width = 0, height = 0;
-        bool busy = false;
+        bool busy = false, recorded = false;
+        PaintList content;
         ~Buffer() { wl::destroy(proxy); if (pixels != MAP_FAILED) munmap(pixels, bytes); }
     };
     std::vector<std::unique_ptr<Buffer>> buffers;
+    PaintHistory paint;
+    PaintDamage surface_damage{};
+    Buffer* last_buffer = nullptr;
     std::vector<uint8_t> pixels;
     struct Offer {
         wl::Proxy* proxy;
@@ -15916,7 +20843,10 @@ inline bool wayland_resize(WaylandState* s) {
         return false;
     }
     if (o->client_w != width || o->client_h != height || o->scale != scale || s->header_rows != header_rows) {
-        s->pixels.resize(size_t(width) * buffer_height * 4);
+        s->paint.valid = false;
+        s->last_buffer = nullptr;
+        for (auto& buffer : s->buffers) buffer->recorded = false;
+        s->pixels.resize(size_t(width) * header_rows * 4);
         s->header_rows = header_rows;
         s->buffer_height = buffer_height;
         o->client_w = width;
@@ -15925,7 +20855,7 @@ inline bool wayland_resize(WaylandState* s) {
         o->canvas.w = width;
         o->canvas.h = height;
         o->canvas.stride = width * 4;
-        o->canvas.px = s->pixels.data() + size_t(header_rows) * width * 4;
+        o->canvas.px = nullptr;
         o->canvas.clear_clip();
         o->ui.impl->canvas = &o->canvas;
         if (o->text) o->text->reconfigure(scale, o->theme.font_family, o->theme.font_family_mono);
@@ -15965,6 +20895,14 @@ inline std::unique_ptr<WaylandState::Buffer> wayland_buffer(WaylandState* s) {
     wl::listen(buffer->proxy, listener, buffer.get());
     return buffer;
 }
+inline void wayland_expand(WaylandState* s, bool clear) {
+    auto* o = s->owner;
+    const bool restore = !clear && !o->canvas.px && s->paint.valid;
+    s->pixels.resize(size_t(o->canvas.stride) * s->buffer_height);
+    o->canvas.px = s->pixels.data() + size_t(s->header_rows) * o->canvas.stride;
+    if (restore) s->paint.front.paint(o->canvas, *o->text, 0, s->paint.bounds());
+}
+
 inline void wayland_present(WaylandState* s) {
     auto* o = s->owner;
     WaylandState::Buffer* target = nullptr;
@@ -15984,20 +20922,59 @@ inline void wayland_present(WaylandState* s) {
     }
     if (!target) return;
 #if AINO_BIG_ENDIAN
-    auto* output = static_cast<uint32_t*>(target->pixels);
-    for (size_t i = 0; i < target->bytes / 4; ++i) {
-        const auto* pixel = s->pixels.data() + i * 4;
-        output[i] = 0xff000000u | uint32_t(pixel[CH_R]) << 16 | uint32_t(pixel[CH_G]) << 8 | pixel[CH_B];
-    }
-#else
-    std::memcpy(target->pixels, s->pixels.data(), target->bytes);
+    auto pack = [](uint8_t* base, int stride, Rect r) {
+        for (int y = int(r.y); y < int(r.bottom()); ++y) {
+            auto* p = base + size_t(y) * stride + int(r.x) * 4;
+            for (int x = int(r.x); x < int(r.right()); ++x, p += 4) {
+                const uint32_t rgb = 0xff000000u | uint32_t(p[CH_R]) << 16 | uint32_t(p[CH_G]) << 8 | p[CH_B];
+                std::memcpy(p, &rgb, 4);
+            }
+        }
+    };
 #endif
+    // 合成器看到的变化相对上次提交，而本地修补必须相对该块 SHM 自己的旧内容。
+    // 两者可能相隔数帧，不读写仍在合成器手里的缓冲。
+    if (s->paint.valid) {
+        Canvas cv = o->canvas;
+        const size_t header = size_t(cv.stride) * s->header_rows;
+        if (header) std::memcpy(target->pixels, s->pixels.data(), header);
+        cv.px = static_cast<uint8_t*>(target->pixels) + header;
+        const auto& list = s->paint.front;
+        const auto damage = target == s->last_buffer && target->recorded ? s->surface_damage :
+            paint_damage(target->recorded ? &target->content : nullptr, list, cv.w, cv.h);
+        damage.move(cv);
+        for (int i = 0; i < damage.count; ++i) {
+            paint_surface(list, cv, *o->text, damage.regions[i]);
+#if AINO_BIG_ENDIAN
+            pack(cv.px, cv.stride, damage.regions[i]);
+#endif
+        }
+#if AINO_BIG_ENDIAN
+        pack(static_cast<uint8_t*>(target->pixels), cv.stride, Rect(0, 0, float(cv.w), float(s->header_rows)));
+#endif
+        target->content = list;
+        target->recorded = true;
+    } else {
+        target->recorded = false;
+        std::memcpy(target->pixels, s->pixels.data(), target->bytes);
+#if AINO_BIG_ENDIAN
+        pack(static_cast<uint8_t*>(target->pixels), o->canvas.stride, Rect(0, 0, float(o->client_w), float(s->buffer_height)));
+#endif
+    }
+    s->last_buffer = target;
     if (s->viewport) {
         wl::request(s->surface, 8, 1);
         wl::request(s->viewport, 2, s->width, s->height + s->title_height);
     } else wl::request(s->surface, 8, int(o->scale));
     wl::request(s->surface, 1, target->proxy, 0, 0);
-    wl::request(s->surface, 9, 0, 0, o->client_w, s->buffer_height);
+    if (s->paint.valid) {
+        if (s->header_rows) wl::request(s->surface, 9, 0, 0, o->client_w, s->header_rows);
+        auto damage = [s](Rect r) {
+            wl::request(s->surface, 9, int(r.x), int(r.y) + s->header_rows, int(r.w), int(r.h));
+        };
+        if (s->surface_damage.dy) damage(s->surface_damage.scroll_area);
+        for (int i = 0; i < s->surface_damage.count; ++i) damage(s->surface_damage.regions[i]);
+    } else wl::request(s->surface, 9, 0, 0, o->client_w, s->buffer_height);
     wl::request(s->xdg_surface, 3, 0, 0, s->width, s->height + s->title_height);
     s->frame = wl::create(s->surface, 3, wl::wl_callback);
     static const struct { void (*done)(void*, wl::Proxy*, uint32_t); } listener{
@@ -16706,7 +21683,13 @@ inline void wayland_attach_text(WaylandState* s) {
 
 inline void wayland_output_scale(WaylandState* s) {
     int scale = 1;
-    for (const auto& output : s->outputs) if (output.entered) scale = std::max(scale, output.scale);
+    int refresh = 0;
+    for (const auto& output : s->outputs)
+        if (output.entered) {
+            scale = std::max(scale, output.scale);
+            refresh = std::max(refresh, output.refresh_mhz);
+        }
+    s->owner->display_refresh(refresh > 0 ? refresh / 1000.0 : 60.0);
     if (s->output_scale != scale) { s->output_scale = scale; wayland_scale_changed(s); }
 }
 inline void wayland_registry(WaylandState* s) {
@@ -16766,15 +21749,26 @@ inline void wayland_registry(WaylandState* s) {
                     void (*mode)(void*, wl::Proxy*, uint32_t, int32_t, int32_t, int32_t);
                     void (*done)(void*, wl::Proxy*);
                     void (*scale)(void*, wl::Proxy*, int32_t);
-                } output{
-                    [](void*, wl::Proxy*, int32_t, int32_t, int32_t, int32_t, int32_t, const char*, const char*, int32_t) {},
-                    [](void*, wl::Proxy*, uint32_t, int32_t, int32_t, int32_t) {},
-                    [](void* data, wl::Proxy*) { wayland_output_scale(static_cast<WaylandState*>(data)); },
-                    [](void* data, wl::Proxy* proxy, int32_t factor) {
-                        auto* s = static_cast<WaylandState*>(data);
-                        for (auto& output : s->outputs) if (output.proxy == proxy) output.scale = std::max(1, std::min(8, factor));
-                    }
-                };
+                } output{[](void*, wl::Proxy*, int32_t, int32_t, int32_t, int32_t, int32_t, const char*,
+                            const char*, int32_t) {},
+                         [](void* data, wl::Proxy* proxy, uint32_t flags, int32_t, int32_t, int32_t refresh) {
+                             if (!(flags & 1u) || refresh <= 0)
+                                 return;
+                             auto* state = static_cast<WaylandState*>(data);
+                             for (auto& output : state->outputs)
+                                 if (output.proxy == proxy)
+                                     output.refresh_mhz = refresh;
+                             wayland_output_scale(state);
+                         },
+                         [](void* data, wl::Proxy*) {
+                             wayland_output_scale(static_cast<WaylandState*>(data));
+                         },
+                         [](void* data, wl::Proxy* proxy, int32_t factor) {
+                             auto* s = static_cast<WaylandState*>(data);
+                             for (auto& output : s->outputs)
+                                 if (output.proxy == proxy)
+                                     output.scale = std::max(1, std::min(8, factor));
+                         }};
                 wl::listen(proxy, output, s);
             }
         },
@@ -17070,18 +22064,26 @@ void Window::render() {
     if (!s || o->ui.impl->frame_open) return;
     if (s->failed) return;
     if (!detail::wayland_resize(s)) return;
-    const auto now = detail::prof_now() / 1000;
-    float dt = o->last_frame_ms ? (now - o->last_frame_ms) / 1000.f : 1.f / 60;
+    float dt = o->frame_delta();
     if (dt > .25f) { o->ui.impl->caret_blink += dt - .25f; dt = .25f; }
-    o->last_frame_ms = now;
     detail::wayland_feed_input(s);
     o->need_frame = false;
     detail::ScopeExit cleanup([o] {
         if (o->ui.impl->frame_open) { o->ui.impl->abort_frame(); o->need_frame = true; }
     });
+    detail::PaintFrame paint(o, s->paint, [s](bool clear) { detail::wayland_expand(s, clear); });
     o->ui.begin_frame(float(s->width), float(s->height), dt, o->scale);
     if (o->frame_cb_ptr) o->frame_cb_ptr();
     o->ui.end_frame();
+    if (paint.finish(s->surface_damage)) {
+        // 同一回调周期内连续 render() 时，中间帧尚未提交，不能用作表面差分基准。
+        if (s->completed_frame)
+            s->surface_damage = detail::paint_damage(nullptr, s->paint.front, o->client_w, o->client_h);
+        if (o->canvas.px) {
+            o->canvas.px = nullptr;
+            std::vector<uint8_t>(size_t(o->canvas.stride) * s->header_rows).swap(s->pixels);
+        }
+    }
     detail::wayland_draw_title(s);
     detail::wayland_text_state(s);
     o->cursor = o->ui.cursor();
@@ -17346,6 +22348,7 @@ struct CocoaState {
     id window = nullptr;
     id view = nullptr;
     CGContextRef ctx = nullptr;
+    PaintHistory paint;
     std::vector<uint8_t> buffer;
     int pw = 0, ph = 0;
 
@@ -17371,27 +22374,27 @@ struct CocoaState {
     bool  key_ctrl[KEY_COUNT]  = {};
     bool  key_shift[KEY_COUNT] = {};
     bool  key_alt[KEY_COUNT]   = {};
-    // present 生成、drawRect: 取用的图像。换新的一帧前要把旧的放掉，否则逐帧泄漏。
-    CGImageRef pending_image = nullptr;
 };
 
-inline bool cocoa_create_backbuffer(CocoaState* s, int w, int h) {
+inline bool cocoa_create_backbuffer(CocoaState* s, int w, int h, bool compact = false) {
     if (w <= 0 || h <= 0 || w > 16384 || h > 16384 || uint64_t(w) * h > 16777216u) return false;
-    if (s->pw == w && s->ph == h && s->ctx) return true;
+    const int rows = compact ? std::min(h, paint_band_rows) : h;
+    if (s->pw == w && s->ph == h && s->ctx && s->owner->canvas.h == rows) return true;
     // 先准备新缓冲，失败时保留仍被 Canvas 引用的原始资源。
-    std::vector<uint8_t> buffer(size_t(w) * size_t(h) * 4u, 0);
+    std::vector<uint8_t> buffer(size_t(w) * size_t(rows) * 4u, 0);
     CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
     if (!space) return false;
-    CGContextRef context = CGBitmapContextCreate(buffer.data(), size_t(w), size_t(h), 8, size_t(w) * 4u,
+    CGContextRef context = CGBitmapContextCreate(buffer.data(), size_t(w), size_t(rows), 8, size_t(w) * 4u,
                                    space, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
     CGColorSpaceRelease(space);
     if (!context) return false;
     if (s->ctx) CGContextRelease(s->ctx);
     s->buffer.swap(buffer); s->ctx = context;
+    if (w != s->pw || h != s->ph) s->paint.valid = false;
     s->pw = w; s->ph = h;
     Window::Impl* o = s->owner;
     o->canvas.px = s->buffer.data();
-    o->canvas.w = w; o->canvas.h = h;
+    o->canvas.w = w; o->canvas.h = rows;
     o->canvas.stride = w * 4;
     o->canvas.platform_dc = s->ctx;
     o->canvas.clear_clip();
@@ -17399,15 +22402,48 @@ inline bool cocoa_create_backbuffer(CocoaState* s, int w, int h) {
     return true;
 }
 
-inline void cocoa_present(CocoaState* s) {
+inline void cocoa_expand(CocoaState* s, bool clear) {
+    if (s->owner->canvas.h == s->ph) return;
+    if (!cocoa_create_backbuffer(s, s->pw, s->ph)) throw std::bad_alloc();
+    if (!clear) s->paint.front.paint(s->owner->canvas, *s->owner->text, 0, s->paint.bounds());
+}
+
+inline void cocoa_present(CocoaState* s, PaintFrame& frame) {
+    auto* o = s->owner;
     if (!s->ctx || !s->view) return;
-    CGImageRef image = CGBitmapContextCreateImage(s->ctx);
-    if (!image) return;
-    oc_send<void>(s->view, sel_registerName("setNeedsDisplay:"), (BOOL)YES);
-    // 真正的绘制发生在 NSView 的 drawRect: 回调里，这里把图像先收起来
-    if (s->pending_image) CGImageRelease(s->pending_image);
-    s->pending_image = image;
-    oc_send<void>(s->view, sel_registerName("display"));
+    PaintDamage damage{};
+    if (frame.finish(damage)) {
+        const auto& list = s->paint.front;
+        const bool was_compact = o->canvas.h < s->ph;
+        cocoa_create_backbuffer(s, s->pw, s->ph, list.compact());
+        const bool compact = o->canvas.h < s->ph;
+        if (was_compact != compact) damage = paint_damage(nullptr, list, s->pw, s->ph);
+        const CGFloat scale = o->scale;
+        auto view_rect = [scale](Rect r) {
+            return CGRectMake(r.x / scale, r.y / scale, r.w / scale, r.h / scale);
+        };
+        if (damage.dy) {
+            if (compact) {
+                // 只搬移有有效源像素的交集。存在待补画的曝光区时重建整个视口。
+                if (oc_send<BOOL>(s->view, sel_registerName("needsDisplay"))) {
+                    damage = paint_damage(nullptr, list, s->pw, s->ph);
+                } else {
+                    const Rect source = damage.overlap().offset(0, -float(damage.dy));
+                    oc_send<void>(s->view, sel_registerName("scrollRect:by:"), view_rect(source),
+                                  CGSizeMake(0, damage.dy / scale));
+                }
+            } else {
+                damage.move(o->canvas);
+                oc_send<void>(s->view, sel_registerName("setNeedsDisplayInRect:"), view_rect(damage.scroll_area));
+            }
+        }
+        for (int i = 0; i < damage.count; ++i) {
+            const Rect r = damage.regions[i];
+            if (!compact) list.paint(o->canvas, *o->text, 0, r);
+            oc_send<void>(s->view, sel_registerName("setNeedsDisplayInRect:"), view_rect(r));
+        }
+    } else oc_send<void>(s->view, sel_registerName("setNeedsDisplay:"), (BOOL)YES);
+    oc_send<void>(s->view, sel_registerName("displayIfNeeded"));
 }
 
 inline void cocoa_feed_input(CocoaState* s) {
@@ -17448,19 +22484,34 @@ inline CocoaState* cocoa_state_of(id self) {
     return it == m.end() ? nullptr : it->second;
 }
 
-inline void cocoa_view_draw(id self, SEL, CGRect) {
+inline void cocoa_view_draw(id self, SEL, CGRect dirty) {
     CocoaState* s = cocoa_state_of(self);
-    if (!s) return;
+    if (!s || !s->ctx) return;
     id ctx_obj = oc_send<id>(objc_getClass("NSGraphicsContext"), sel_registerName("currentContext"));
     CGContextRef cg = oc_send<CGContextRef>(ctx_obj, sel_registerName("CGContext"));
-    if (!cg || !s->pending_image) return;
-    CGImageRef img = s->pending_image;
-    CGRect r = CGRectMake(0, 0, s->pw / s->owner->scale, s->ph / s->owner->scale);
-    // NSView 默认原点在左下，图片需要翻转
+    if (!cg) return;
+    auto* o = s->owner;
+    const CGFloat scale = o->scale;
+    const int rows = o->canvas.h;
+    const bool compact = rows < s->ph;
+    if (compact && !s->paint.valid) return;
+    // 保持原有 CGImage 垂直翻转。翻转后位图第 0 行对应视图的 y=0。
+    const int top = compact ? std::max(0, int(std::floor(CGRectGetMinY(dirty) * scale))) : 0;
+    const int bottom = compact ? std::min(s->ph, int(std::ceil(CGRectGetMaxY(dirty) * scale))) : s->ph;
+    const int left = std::max(0, int(std::floor(CGRectGetMinX(dirty) * scale)));
+    const int right = std::min(s->pw, int(std::ceil(CGRectGetMaxX(dirty) * scale)));
+    if (right <= left || bottom <= top) return;
     CGContextSaveGState(cg);
-    CGContextTranslateCTM(cg, 0, CGFloat(s->ph / s->owner->scale));
+    CGContextTranslateCTM(cg, 0, CGFloat(s->ph) / scale);
     CGContextScaleCTM(cg, 1, -1);
-    CGContextDrawImage(cg, r, img);
+    for (int y = top; y < bottom; y += rows) {
+        if (compact) s->paint.front.paint(o->canvas, *o->text, y,
+            Rect(float(left), float(y), float(right - left), float(std::min(rows, bottom - y))));
+        CGImageRef img = CGBitmapContextCreateImage(s->ctx);
+        if (!img) break;
+        CGContextDrawImage(cg, CGRectMake(0, (s->ph - y - rows) / scale, s->pw / scale, rows / scale), img);
+        CGImageRelease(img);
+    }
     CGContextRestoreGState(cg);
 }
 
@@ -17633,13 +22684,20 @@ inline void cocoa_window_blur(id self, SEL, id) {
 inline void cocoa_sync_geometry(CocoaState* s) {
     if (!s->geometry_dirty || s->closed || s->owner->ui.impl->frame_open) return;
     const CGRect bounds = oc_send<CGRect>(s->view, sel_registerName("bounds"));
+    id screen = oc_send<id>(s->window, sel_registerName("screen"));
+    double refresh = 60;
+    if (screen && oc_send<bool>(screen, sel_registerName("respondsToSelector:"),
+                                sel_registerName("maximumFramesPerSecond")))
+        refresh = double(oc_send<long>(screen, sel_registerName("maximumFramesPerSecond")));
+    s->owner->display_refresh(refresh);
     const float scale = s->owner->cfg.high_dpi
         ? std::max(1.0f, float(oc_send<CGFloat>(s->window, sel_registerName("backingScaleFactor")))) : 1.0f;
     if (s->owner->scale != scale && s->owner->text)
         s->owner->text->reconfigure(scale, s->owner->ui.theme().font_family, s->owner->ui.theme().font_family_mono);
     s->owner->scale = scale;
     if (cocoa_create_backbuffer(s, std::max(1, int(bounds.size.width * scale + .5)),
-        std::max(1, int(bounds.size.height * scale + .5)))) s->geometry_dirty = false;
+        std::max(1, int(bounds.size.height * scale + .5)), s->paint.valid && s->paint.front.compact()))
+        s->geometry_dirty = false;
 }
 inline void cocoa_wake(CFFileDescriptorRef descriptor, CFOptionFlags, void* context) {
     auto* s = static_cast<CocoaState*>(context);
@@ -17709,6 +22767,8 @@ inline void cocoa_create(Window* self, const WindowConfig& cfg) {
         class_addMethod(view_cls, sel_registerName("windowWillClose:"), reinterpret_cast<IMP>(cocoa_window_closed), "v@:@");
         class_addMethod(view_cls, sel_registerName("windowDidResize:"), reinterpret_cast<IMP>(cocoa_window_changed), "v@:@");
         class_addMethod(view_cls, sel_registerName("windowDidChangeBackingProperties:"), reinterpret_cast<IMP>(cocoa_window_changed), "v@:@");
+        class_addMethod(view_cls, sel_registerName("windowDidChangeScreen:"),
+                        reinterpret_cast<IMP>(cocoa_window_changed), "v@:@");
         class_addMethod(view_cls, sel_registerName("windowDidResignKey:"), reinterpret_cast<IMP>(cocoa_window_blur), "v@:@");
         objc_registerClassPair(view_cls);
     }
@@ -17720,8 +22780,12 @@ inline void cocoa_create(Window* self, const WindowConfig& cfg) {
     id window = oc_send<id>(oc_send<id>(objc_getClass("NSWindow"), sel_registerName("alloc")),
                             sel_registerName("initWithContentRect:styleMask:backing:defer:"),
                             rect, style_mask, (unsigned long)2, (BOOL)NO);
+    s->window = window;
+    if (!window) { cocoa_destroy(self); return; }
     id view = oc_send<id>(oc_send<id>(view_cls, sel_registerName("alloc")),
                           sel_registerName("initWithFrame:"), rect);
+    s->view = view;
+    if (!view) { cocoa_destroy(self); return; }
     cocoa_view_map()[reinterpret_cast<void*>(view)] = s;
     oc_send<void>(view, sel_registerName("setWantsLayer:"), (BOOL)YES);
     oc_send<void>(window, sel_registerName("setContentView:"), view);
@@ -17767,13 +22831,11 @@ inline void cocoa_create(Window* self, const WindowConfig& cfg) {
     oc_send<void>(window, sel_registerName("makeKeyAndOrderFront:"), (id)nullptr);
     oc_send<void>(app, sel_registerName("activateIgnoringOtherApps:"), (BOOL)YES);
 
-    s->window = window;
-    s->view = view;
     o->scale = 1.0f;
 
     CoreTextRenderer* tr = new CoreTextRenderer();
-    tr->init(o->scale, o->theme.font_family, o->theme.font_family_mono);
     o->text = tr;
+    tr->init(o->scale, o->theme.font_family, o->theme.font_family_mono);
     o->ui.impl->text = tr;
 
     cocoa_sync_geometry(s);
@@ -17802,7 +22864,6 @@ inline void cocoa_destroy(Window* self) {
     if (s->wake_source) { CFRunLoopRemoveSource(CFRunLoopGetMain(), s->wake_source, kCFRunLoopCommonModes); CFRelease(s->wake_source); }
     if (s->wake_descriptor) { CFFileDescriptorInvalidate(s->wake_descriptor); CFRelease(s->wake_descriptor); }
     if (s->ctx) CGContextRelease(s->ctx);
-    if (s->pending_image) CGImageRelease(s->pending_image);
     if (s->window) oc_send<void>(s->window, sel_registerName("setDelegate:"), (id)nullptr);
     if (s->view) {
         cocoa_view_map().erase(reinterpret_cast<void*>(s->view));
@@ -17850,18 +22911,15 @@ void Window::render() {
     detail::CocoaState* s = reinterpret_cast<detail::CocoaState*>(o->native);
     if (!s || !s->ctx) return;
     if (o->ui.impl->frame_open) { o->need_frame = true; return; }
-    timespec ts{};
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    uint64_t now = uint64_t(ts.tv_sec) * 1000u + uint64_t(ts.tv_nsec / 1000000);
-    float dt = o->last_frame_ms ? float(now - o->last_frame_ms) / 1000.0f : (1.0f / 60.0f);
+    float dt = o->frame_delta();
     if (dt > 0.25f) { o->ui.impl->caret_blink += dt - 0.25f; dt = 0.25f; }
-    o->last_frame_ms = now;
 
     detail::cocoa_feed_input(s);
     o->need_frame = false;   // 同 Windows：帧前清
     detail::ScopeExit frame_cleanup([o] {
         if (o->ui.impl->frame_open) { o->ui.impl->abort_frame(); o->need_frame = true; }
     });
+    detail::PaintFrame paint(o, s->paint, [s](bool clear) { detail::cocoa_expand(s, clear); });
     Ui& ui = o->ui;
     ui.begin_frame(float(s->pw) / o->scale, float(s->ph) / o->scale, dt, o->scale);
     if (o->frame_cb_ptr) o->frame_cb_ptr();
@@ -17875,7 +22933,7 @@ void Window::render() {
         else if (o->cursor == Cursor::ResizeV) selector = "resizeUpDownCursor";
         oc_send<void>(oc_send<id>(objc_getClass("NSCursor"), sel_registerName(selector)), sel_registerName("set"));
     }
-    detail::cocoa_present(s);
+    detail::cocoa_present(s, paint);
 }
 
 
@@ -17931,10 +22989,7 @@ void Window::request_clipboard(std::function<void(std::string)> complete) {
     detail::x11_clipboard_atoms(s);
     const auto owner = XGetSelectionOwner(s->dpy, s->clipboard_selection);
     if (!owner || owner == s->win) { impl->finish_clipboard(owner ? s->clipboard_text : std::string()); return; }
-    s->clipboard_received.clear(); s->clipboard_done = s->clipboard_ok = s->clipboard_incr = false;
-    s->clipboard_waiting = true;
-    XConvertSelection(s->dpy, s->clipboard_selection, s->clipboard_utf8, s->clipboard_property, s->win, CurrentTime);
-    XFlush(s->dpy);
+    if (!detail::x11_begin_clipboard_receive(s)) { impl->finish_clipboard({}); return; }
 #elif defined(AINO_PLATFORM_WAYLAND)
     auto* s = static_cast<detail::WaylandState*>(impl->native);
     std::string mime;
@@ -17956,6 +23011,14 @@ void Window::request_clipboard(std::function<void(std::string)> complete) {
 }
 
 namespace detail {
+inline void cancel_clipboard_receive(Window::Impl* o) {
+#ifdef AINO_PLATFORM_X11
+    auto* s = static_cast<X11State*>(o->native);
+    if (s && s->dpy) x11_end_clipboard_receive(s);
+#else
+    (void)o;
+#endif
+}
 inline void service_clipboard(Window::Impl* o) {
     if (!o->clipboard_complete) return;
     const bool expired = std::chrono::steady_clock::now() >= o->clipboard_deadline;
@@ -17963,8 +23026,6 @@ inline void service_clipboard(Window::Impl* o) {
     auto* s = static_cast<X11State*>(o->native);
     if (s->clipboard_done || expired) {
         auto result = !expired && s->clipboard_ok ? std::move(s->clipboard_received) : std::string();
-        s->clipboard_waiting = false;
-        XDeleteProperty(s->dpy, s->win, s->clipboard_property);
         o->finish_clipboard(std::move(result));
     }
 #elif defined(AINO_PLATFORM_WAYLAND)
@@ -17987,6 +23048,1956 @@ inline void service_clipboard(Window::Impl* o) {
 #endif
 }
 } // namespace detail
+
+// =============================================================================
+//  8.22  Android 后端（NativeActivity）
+//
+//  与四个桌面后端的差别只有三件事的"归属"变了：
+//    1) 窗口是 Activity 给的：AINO_APP_CMD_INIT_WINDOW 时才出现，TERM_WINDOW 时收回。
+//       胶水入口 aino::android_run 等窗口就绪后用 cfg.native_surface 构造 Window；
+//       surface 收回期间 Canvas.px 置空，render() 的守卫直接跳过，窗口对象与
+//       Ui 状态原地保留，等重新挂载后继续用（转屏不打断输入框内容）。
+//    2) 文字 = AFontMatcher 选字 + 静态 FreeType 光栅化。系统字体文件直接
+//       fopen（/system/fonts 对应用可读），按字符匹配出的字体路径换字体画，
+//       中文/emoji 的回退链由系统 matcher 负责，不再需要 fontconfig。
+//    3) 输入是触摸：单指映射成鼠标；拖动超过阈值后合成为滚轮（40 逻辑像素
+//       = 1 格），让现有 begin_scroll/end_scroll 的滚轮滚动直接可用。
+//
+//  本期边界：软键盘已支持（Java 桥 + insets 视口适配，见下）；无剪贴板、无图像解码、
+//  无颜色 emoji；BACK 键在键盘开启时先收键盘，否则交给系统退出 Activity。
+// =============================================================================
+#ifdef AINO_PLATFORM_ANDROID
+namespace detail {
+
+inline void android_trace(const char* fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    __android_log_vprint(ANDROID_LOG_INFO, "aino", fmt, args);
+    va_end(args);
+}
+
+inline uint64_t android_now_ms() {
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return uint64_t(ts.tv_sec) * 1000u + uint64_t(ts.tv_nsec / 1000000);
+}
+
+// -----------------------------------------------------------------------------
+//  最小 NativeActivity 胶水
+//
+//  NDK 的 native_app_glue（sources/android/native_app_glue）要**编进应用**，
+//  与"只分发 aino.hpp"的约定冲突。这里自带一份最小实现：
+//
+//    - 主线程回调发布状态并唤醒应用线程；窗口和输入队列交接必须等待确认，
+//      确保回调返回后不会再访问系统已收回的资源；
+//    - 只保留 aino 用到的能力：窗口创建/销毁/尺寸变化、输入队列、配置变化、
+//      前后台、内容矩形；saved-state、内存回调等一律不实现。
+//
+//  字段名与 NDK 的 android_app 保持同名同义，便于对照与迁移。
+// -----------------------------------------------------------------------------
+/**
+ * @brief NativeActivity 所属应用线程的入口上下文；仅实现单元可见。
+ * @note 由每个 Activity 独立持有，应用不得删除；window、inputQueue 和回调只在应用线程使用，系统销毁回调等待应用线程完成资源交接。
+ */
+struct AndroidApp {
+    void* userData = nullptr;                 // 应用自己的状态（aino 用它挂窗口）
+    void (*onAppCmd)(AndroidApp* app, int32_t cmd) = nullptr;
+    int32_t (*onInputEvent)(AndroidApp* app, AInputEvent* event) = nullptr;
+    ANativeActivity* activity = nullptr;
+    AConfiguration* config = nullptr;
+    ALooper* looper = nullptr;                // 应用线程自己的 looper
+    AInputQueue* inputQueue = nullptr;
+    ANativeWindow* window = nullptr;
+    ARect contentRect{};
+    std::atomic<bool> destroyRequested{false};
+    bool destroy_dispatched = false;
+    bool redrawNeeded = false;
+    WakeSignal commands;
+
+    // ---- 主线程 → 应用线程的状态交接 ----
+    // NativeActivity 的回调都在主线程，而窗口创建发生在
+    // ANativeActivity_onCreate **返回之后** —— 在那里同步等窗口会死锁。
+    // 所以应用跑在自己的线程上（与 NDK glue 同思路，但只要最小的一部分）：
+    // 主线程回调只改状态并 signal，应用线程醒来后派发命令。
+    pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+    pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
+    pthread_t thread = 0;
+    bool thread_started = false;
+    bool thread_exited = false;             // mutex 保护，解除主线程交接等待
+    bool jni_attached = false;              // 应用线程退出前负责 DetachCurrentThread
+    bool paused = true;
+    bool focused = false;
+    bool activity_paused = true;            // 已派发的暂停状态（去重）
+    bool activity_focused = false;          // 已派发的焦点状态（去重）
+    bool config_changed = false;
+    bool low_memory = false;
+    bool window_pending = false;              // 有新的窗口状态待处理
+    bool input_pending = false;              // 输入队列变了
+    bool rect_pending = false;
+    uint64_t window_sequence = 0, window_applied = 0;
+    uint64_t input_sequence = 0, input_applied = 0;
+    ANativeWindow* pending_window = nullptr;
+    AInputQueue* pending_input = nullptr;
+    ARect pending_rect{};
+
+    ~AndroidApp() {
+        pthread_cond_destroy(&cond);
+        pthread_mutex_destroy(&mutex);
+    }
+};
+
+// 应用生命周期命令（与 NDK 的 APP_CMD_* 取值一致，省掉一次头文件依赖）
+enum : int32_t {
+    AINO_APP_CMD_INPUT_CHANGED = 1,
+    AINO_APP_CMD_INIT_WINDOW = 2,
+    AINO_APP_CMD_TERM_WINDOW = 3,
+    AINO_APP_CMD_WINDOW_RESIZED = 4,
+    AINO_APP_CMD_CONTENT_RECT_CHANGED = 5,
+    AINO_APP_CMD_GAINED_FOCUS = 7,
+    AINO_APP_CMD_LOST_FOCUS = 8,
+    AINO_APP_CMD_CONFIG_CHANGED = 12,
+    AINO_APP_CMD_LOW_MEMORY = 14,
+    AINO_APP_CMD_START = 10,
+    AINO_APP_CMD_RESUME = 11,
+    AINO_APP_CMD_SAVE_STATE = 13,
+    AINO_APP_CMD_PAUSE = 15,
+    AINO_APP_CMD_STOP = 16,
+    AINO_APP_CMD_DESTROY = 17,
+};
+
+// Window 构造时借用当前应用线程的 Activity，不与主线程共享裸指针。
+inline AndroidApp*& android_app_ref() {
+    static thread_local AndroidApp* app = nullptr;
+    return app;
+}
+
+// -----------------------------------------------------------------------------
+//  软键盘桥（android/app/java/.../AinoImeView.java）
+//  IME 的提交文字/退格回车从 Java 的 InputConnection 线程经 JNI 投进队列，
+//  UI 线程在 poll() 里取走。没有 Java 桥时 Android 11+ 不允许弹软键盘
+//  （ImeTracker 在 PHASE_CLIENT_VIEW_SERVED 拒绝，2026-11-26 真机实测）。
+// -----------------------------------------------------------------------------
+inline std::mutex& android_ime_mutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+inline std::vector<Input::TextEdit>& android_ime_edits() {
+    static std::vector<Input::TextEdit> edits;
+    return edits;
+}
+inline std::vector<int32_t>& android_ime_keys() {
+    static std::vector<int32_t> keys;
+    return keys;
+}
+inline int& android_ime_inset() {
+    static int inset = 0;
+    return inset;
+}
+// IME JNI 线程的唤醒信号：线程安全，与窗口 wake_signal 语义分离
+//（这里只触发 poll 的快速路径判定，不当成内容重绘请求）
+inline WakeSignal& android_ime_wake_signal() {
+    static WakeSignal signal;
+    return signal;
+}
+// 软键盘桥的 Java 类名（由 WindowConfig::ime_java_class 填入）
+inline std::string& android_ime_class_name() {
+    static std::string name;
+    return name;
+}
+// IME 回调所属的 Window::Impl（android_create 挂上，android_destroy 摘掉）
+inline Window::Impl*& android_ime_owner() {
+    static Window::Impl* owner = nullptr;
+    return owner;
+}
+// Java detach/attach 由 UI 队列异步执行，native owner 的切换不能靠 Java
+// instance 检查同步。每个回调携带创建窗口时的代数，拒绝已在途的旧窗口回调。
+inline uint64_t& android_ime_generation() {
+    static uint64_t generation = 0;
+    return generation;
+}
+inline bool android_ime_accepts(jlong generation) {
+    // 调用者持有 android_ime_mutex。
+    return android_ime_owner() && uint64_t(generation) == android_ime_generation();
+}
+
+inline JNIEnv* android_jni_env(AndroidApp* app) {
+    if (!app || !app->activity || !app->activity->vm) return nullptr;
+    JNIEnv* env = nullptr;
+    if (app->activity->vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_OK)
+        return env;
+    if (app->activity->vm->AttachCurrentThread(&env, nullptr) == JNI_OK) {
+        app->jni_attached = true;
+        return env;
+    }
+    return nullptr;
+}
+
+inline void android_ime_commit_text(JNIEnv* env, jclass, jstring text, jlong generation) {
+    if (!text) return;
+    // JNI 的 GetStringUTFChars 返回 Modified UTF-8，补充平面字符会变成两个
+    // surrogate。先解 UTF-16，再编码标准 UTF-8，保持应用模型与字素编辑一致。
+    const jsize count = env->GetStringLength(text);
+    const jchar* units = env->GetStringChars(text, nullptr);
+    if (!units) return;
+    std::string utf8;
+    for (jsize i = 0; i < count; ++i) {
+        uint32_t cp = units[i];
+        if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < count
+            && units[i + 1] >= 0xDC00 && units[i + 1] <= 0xDFFF) {
+            cp = 0x10000 + ((cp - 0xD800) << 10) + (units[++i] - 0xDC00);
+        } else if (cp >= 0xD800 && cp <= 0xDFFF) {
+            cp = 0xFFFD;
+        }
+        char bytes[4];
+        const int length = utf8_encode(cp, bytes);
+        utf8.append(bytes, size_t(length));
+    }
+    env->ReleaseStringChars(text, units);
+    std::lock_guard<std::mutex> lock(android_ime_mutex());
+    if (!android_ime_accepts(generation)) return;
+    Input::TextEdit edit;
+    edit.text = std::move(utf8);
+    android_ime_edits().push_back(std::move(edit));
+    detail::android_ime_wake_signal().notify();
+}
+inline void android_ime_delete_surrounding(JNIEnv*, jclass, jint before, jint after, jboolean code_points, jlong generation) {
+    if (before < 0 || after < 0 || (!before && !after)) return;
+    std::lock_guard<std::mutex> lock(android_ime_mutex());
+    if (!android_ime_accepts(generation)) return;
+    Input::TextEdit edit;
+    edit.kind = Input::TextEdit::DeleteSurrounding;
+    edit.before = before;
+    edit.after = after;
+    edit.code_points = code_points == JNI_TRUE;
+    android_ime_edits().push_back(std::move(edit));
+    android_ime_wake_signal().notify();
+}
+inline void android_ime_key(JNIEnv*, jclass, jint keycode, jlong generation) {
+    std::lock_guard<std::mutex> lock(android_ime_mutex());
+    if (!android_ime_accepts(generation)) return;
+    android_ime_keys().push_back(keycode);
+    detail::android_ime_wake_signal().notify();
+}
+inline void android_ime_insets(JNIEnv*, jclass, jint bottom, jlong generation) {
+    // 只写互斥保护的目标值；唤醒走专用管道（looper 上注册的回调消费），
+    // 不碰任何窗口状态，与窗口销毁无数据竞争。
+    std::lock_guard<std::mutex> lock(android_ime_mutex());
+    if (!android_ime_accepts(generation)) return;
+    android_ime_inset() = std::max(0, int(bottom));
+    detail::android_ime_wake_signal().notify();
+}
+
+// 软键盘桥的 Java 类（由 WindowConfig::ime_java_class 指定）。
+// 通过 RegisterNatives 动态绑定四个 native 方法 —— 不依赖 JNI 的
+// "Java_<包名>_<类名>_<方法>" 符号约定，因此应用可以把这份 Java 放进
+// 自己的任意包名。
+inline jclass android_ime_class(AndroidApp* app) {
+    JNIEnv* env = android_jni_env(app);
+    if (!env) return nullptr;
+    jclass activity_cls = env->GetObjectClass(app->activity->clazz);
+    if (!activity_cls) { env->ExceptionClear(); return nullptr; }
+    jmethodID get_loader = env->GetMethodID(activity_cls, "getClassLoader",
+                                            "()Ljava/lang/ClassLoader;");
+    env->DeleteLocalRef(activity_cls);
+    if (!get_loader) { env->ExceptionClear(); return nullptr; }
+    auto* loader = env->CallObjectMethod(app->activity->clazz, get_loader);
+    if (!loader) { env->ExceptionClear(); return nullptr; }
+    jclass loader_cls = env->GetObjectClass(loader);
+    jmethodID load_class = env->GetMethodID(loader_cls, "loadClass",
+                                            "(Ljava/lang/String;)Ljava/lang/Class;");
+    env->DeleteLocalRef(loader_cls);
+    if (!load_class) { env->ExceptionClear(); env->DeleteLocalRef(loader); return nullptr; }
+    jstring name = env->NewStringUTF(android_ime_class_name().c_str());
+    jclass cls = name ? static_cast<jclass>(env->CallObjectMethod(loader, load_class, name)) : nullptr;
+    if (name) env->DeleteLocalRef(name);
+    env->DeleteLocalRef(loader);
+    if (!cls) {
+        env->ExceptionClear();
+        android_diag("ime: 类 %s 不存在 —— 软键盘不可用（硬件键盘仍可打字）",
+                     android_ime_class_name().c_str());
+        return nullptr;
+    }
+    // 动态绑定四个 native 回调（类在任意包名下都能工作）
+    static const JNINativeMethod methods[] = {
+        { const_cast<char*>("imeCommitText"), const_cast<char*>("(Ljava/lang/String;J)V"),
+          reinterpret_cast<void*>(&android_ime_commit_text) },
+        { const_cast<char*>("imeKey"), const_cast<char*>("(IJ)V"),
+          reinterpret_cast<void*>(&android_ime_key) },
+        { const_cast<char*>("imeInsets"), const_cast<char*>("(IJ)V"),
+          reinterpret_cast<void*>(&android_ime_insets) },
+        { const_cast<char*>("imeDeleteSurrounding"), const_cast<char*>("(IIZJ)V"),
+          reinterpret_cast<void*>(&android_ime_delete_surrounding) },
+    };
+    if (env->RegisterNatives(cls, methods, sizeof(methods) / sizeof(methods[0])) != JNI_OK) {
+        env->ExceptionClear();
+        android_diag("ime: RegisterNatives 失败");
+    }
+    return cls;
+}
+
+// 静态方法调用（attach/showIme/hideIme/detach 均绑定 Activity 和本窗口代数）。
+inline void android_ime_call(AndroidApp* app, const char* method) {
+    if (!app || android_ime_class_name().empty()) return;
+    JNIEnv* env = android_jni_env(app);
+    if (!env) { android_diag("ime: no jni env"); return; }
+    jclass cls = android_ime_class(app);
+    if (!cls) return;
+    if (jmethodID mid = env->GetStaticMethodID(cls, method, "(Landroid/app/Activity;J)V")) {
+        jlong generation;
+        { std::lock_guard<std::mutex> lock(android_ime_mutex());
+          generation = static_cast<jlong>(android_ime_generation()); }
+        env->CallStaticVoidMethod(cls, mid, app->activity->clazz, generation);
+    } else {
+        android_diag("ime: 方法 %s 不存在", method);
+    }
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        android_diag("ime: %s 抛出异常", method);
+    }
+    env->DeleteLocalRef(cls);
+}
+
+} // namespace detail
+
+namespace detail { struct AndroidState; }   // 定义于下方 §8.22 内
+// JNI 入口：Java 侧 AinoImeView.imeCommitText / imeKey 回传。
+// 这些调用来自 IME 的 UI/binder 线程，只入队 + 唤醒，文本在 poll() 里并帧。
+
+
+namespace detail {
+
+// ANativeWindow 的 dirty 区内不保证保留旧帧。仅在连续滚动期间保留视口行，
+// 用环形行号消化位移，只回填新露出的行和发生变化的像素。
+struct AndroidScrollRows {
+    Rect area;
+    std::vector<uint8_t> pixels;
+    int first = 0;
+
+    void release() {
+        area = {};
+        first = 0;
+        std::vector<uint8_t>().swap(pixels);
+    }
+    void copy(Canvas cv, Rect region, bool save) {
+        const Rect r = region.intersect(area);
+        if (r.empty()) return;
+        for (int y = int(r.y); y < int(r.bottom()); ++y) {
+            const int row = (first + y - int(area.y)) % int(area.h);
+            auto* cached = pixels.data() + (size_t(row) * int(area.w) + int(r.x - area.x)) * 4;
+            auto* screen = cv.px + size_t(y) * cv.stride + int(r.x) * 4;
+            if (save) std::memcpy(cached, screen, size_t(r.w) * 4);
+            else std::memcpy(screen, cached, size_t(r.w) * 4);
+        }
+    }
+    void draw(Canvas cv, TextRenderer& text, const PaintList& list, const PaintDamage& damage,
+              Rect dirty, bool dragging) {
+        const Rect view = damage.scroll_area;
+        const bool reuse = damage.dy && PaintOp::equal(view, area);
+        auto paint = [&](Rect r) { paint_surface(list, cv, text, r.intersect(dirty)); };
+        if (!reuse) {
+            paint(dirty);
+            release();
+            if (dragging && damage.dy && view.w * view.h <= 4194304.f) {
+                area = view;
+                pixels.resize(size_t(area.w) * int(area.h) * 4);
+                copy(cv, view, true);
+            }
+            return;
+        }
+        first = (first - damage.dy + int(area.h)) % int(area.h);
+        copy(cv, damage.overlap(), false);
+        // lock 可扩大脏区，且多个变化区之间的空白也要重新生成。
+        paint(Rect::from_ltrb(dirty.x, dirty.y, dirty.right(), view.y));
+        paint(Rect::from_ltrb(dirty.x, view.bottom(), dirty.right(), dirty.bottom()));
+        paint(Rect::from_ltrb(dirty.x, view.y, view.x, view.bottom()));
+        paint(Rect::from_ltrb(view.right(), view.y, dirty.right(), view.bottom()));
+        for (int i = 0; i < damage.count; ++i) {
+            Rect r = damage.regions[i].intersect(view);
+            paint(r);
+            if (dragging) copy(cv, r, true);
+        }
+        if (!dragging) release();
+    }
+};
+
+struct AndroidState {
+    Window::Impl* owner = nullptr;
+    AndroidApp* app = nullptr;
+    ANativeWindow* surface = nullptr;   // TERM_WINDOW 到 INIT_WINDOW 之间为空
+    bool paused = false;                // AINO_APP_CMD_PAUSE 期间必须真停帧（后台耗电）
+    int pw = 0, ph = 0;                 // surface 物理像素
+    float device_scale = 1.0f;          // 密度 / 160（render_scale 之前的原始值）
+    float render_scale = 1.0f;
+    bool profile = false;
+    uint64_t profile_frame = 0;
+    AChoreographer* choreographer = nullptr;
+    using RefreshCallback = void (*)(int64_t, void*);
+    using UnregisterRefresh = void (*)(AChoreographer*, RefreshCallback, void*);
+    UnregisterRefresh unregister_refresh = nullptr;
+
+    // 输入缓存：字段与 X11State 同构，坐标为窗口物理像素，feed 时统一除 scale。
+    float mx = -1e6f, my = -1e6f;
+    bool  btn_down[3] = {false, false, false};
+    bool  btn_pressed[3] = {false, false, false};
+    bool  btn_released[3] = {false, false, false};
+    float wheel = 0.0f;
+    int   clicks = 0;
+    std::string text_in;
+    std::vector<Input::TextEdit> ime_edits;
+    bool  key_down[KEY_COUNT] = {};
+    bool  key_pressed[KEY_COUNT] = {};
+    unsigned char key_repeat[KEY_COUNT] = {};
+    bool  key_ctrl[KEY_COUNT]  = {};
+    bool  key_shift[KEY_COUNT] = {};
+    bool  key_alt[KEY_COUNT]   = {};
+
+    // 触摸手势：按下后先不定方向，位移超过阈值时按主导轴锁定 ——
+    // 竖向进滚动模式（撤销按压、合成滚轮），横向保持按压拖动（滑块/拖动条）。
+    // 0 = 未定，1 = 竖向（滚动），2 = 横向（拖动）。
+    int      gesture_axis = 0;
+    // 纵向手势独占本次触摸：取消尚未消费的按下，抬手也不能恢复点击资格。
+    bool     touch_scroll = false;
+    float    touch_start_x = 0.0f, touch_start_y = 0.0f, touch_last_y = 0.0f;
+    uint64_t click_time_ms = 0;
+    float    click_x = 0.0f, click_y = 0.0f;
+
+    // 软键盘：ime_pos 回调在本帧有输入框聚焦时置位；render() 帧末比对并经
+    // Java 桥 showIme / hideIme。ime_inset 是键盘可见高度（物理像素），
+    // 保持完整窗口布局；ime_pan 是聚焦输入框被遮住时整页呈现的上移量。
+    bool ime_shown = false;
+    bool ime_focus_gained = false;      // 本帧焦点刚进入输入框（上一帧无聚焦输入框）
+    bool ime_tap_rearm = false;         // 一次点击完成（抬起且未转滚动）→ 可重新唤出
+    bool ime_prev_owner = false;        // 上一帧是否有聚焦输入框（算 gained 用）
+    // 键盘高度：ime_inset 是**当前动画值**（逐帧收敛），ime_inset_target 是
+    // Java 侧 insets 推来的目标值。动画期间界面向目标平滑逼近 —— 键盘弹收
+    // 的视觉跟随由此实现；动画帧复用上一帧内容做平移，不做全量重绘。
+    int  ime_inset = 0;
+    float ime_inset_position = 0;
+    int  ime_inset_target = 0;
+    bool inset_pending = false;         // poll 时发现目标变了
+    bool ime_anim_pending = false;      // 键盘高度收敛未完成，还需排帧
+    bool content_render_next = false;   // 源头置位：下一帧需要全量重绘（vs 平移复用）
+    PaintHistory paint;
+    AndroidScrollRows scroll_rows;
+    std::vector<uint8_t> frame_content; // 上一帧的未平移完整内容
+    int frame_width = 0;
+    void release_frame() {
+        paint.valid = false;
+        scroll_rows.release();
+        frame_width = 0;
+        std::vector<uint8_t>().swap(frame_content);
+    }
+    int  ime_pan = 0;
+    float ime_caret_top = 0.0f, ime_caret_bottom = 0.0f;
+};
+
+// API 29 fallback, also used when the Activity resumes or its surface changes.
+// Query only on lifecycle events; idle windows never poll the display.
+inline double android_display_refresh(AndroidApp* app) {
+    JNIEnv* env = android_jni_env(app);
+    if (!env || env->PushLocalFrame(8) < 0) {
+        if (env && env->ExceptionCheck()) env->ExceptionClear();
+        return 60;
+    }
+    const double hz = [&]() -> double {
+        jobject activity = app->activity->clazz;
+        jclass activity_class = env->GetObjectClass(activity);
+        if (!activity_class) return 60;
+        jmethodID get_manager = env->GetMethodID(activity_class, "getWindowManager", "()Landroid/view/WindowManager;");
+        if (!get_manager) return 60;
+        jobject manager = env->CallObjectMethod(activity, get_manager);
+        if (env->ExceptionCheck() || !manager) return 60;
+        jclass manager_class = env->GetObjectClass(manager);
+        if (!manager_class) return 60;
+        jmethodID get_display = env->GetMethodID(manager_class, "getDefaultDisplay", "()Landroid/view/Display;");
+        if (!get_display) return 60;
+        jobject display = env->CallObjectMethod(manager, get_display);
+        if (env->ExceptionCheck() || !display) return 60;
+        jclass display_class = env->GetObjectClass(display);
+        if (!display_class) return 60;
+        jmethodID get_rate = env->GetMethodID(display_class, "getRefreshRate", "()F");
+        if (!get_rate) return 60;
+        const float rate = env->CallFloatMethod(display, get_rate);
+        return env->ExceptionCheck() ? 60 : rate;
+    }();
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    env->PopLocalFrame(nullptr);
+    return hz;
+}
+
+inline void android_refresh_changed(int64_t period_ns, void* data) {
+    auto* s = static_cast<AndroidState*>(data);
+    if (period_ns <= 0) return;
+    s->owner->display_refresh(1000000000.0 / double(period_ns));
+    s->owner->next_frame_at = {};
+}
+
+inline void android_watch_refresh(AndroidState* s) {
+    // API 30+ notifies the native looper when the display mode changes. Dynamic
+    // lookup keeps the same binary loadable on the minimum supported API 29.
+    using Register = void (*)(AChoreographer*, AndroidState::RefreshCallback, void*);
+    const auto subscribe = reinterpret_cast<Register>(dlsym(RTLD_DEFAULT, "AChoreographer_registerRefreshRateCallback"));
+    const auto unsubscribe = reinterpret_cast<AndroidState::UnregisterRefresh>(
+        dlsym(RTLD_DEFAULT, "AChoreographer_unregisterRefreshRateCallback"));
+    if (!subscribe || !unsubscribe) return;
+    s->choreographer = AChoreographer_getInstance();
+    if (!s->choreographer) return;
+    s->unregister_refresh = unsubscribe;
+    subscribe(s->choreographer, android_refresh_changed, s);
+}
+
+inline void android_advance_inset(AndroidState* s, float dt) {
+    const float target = float(s->ime_inset_target);
+    s->ime_inset_position += (target - s->ime_inset_position) * std::min(1.f, dt * 12.f);
+    if (std::fabs(target - s->ime_inset_position) <= 3.f)
+        s->ime_inset_position = target;
+    // Keep the fractional remainder between frames. Rounding each step to int
+    // can stop 4+ pixels short forever at 120/144 Hz and keep the CPU awake.
+    s->ime_inset = int(std::lround(s->ime_inset_position));
+    s->ime_anim_pending = s->ime_inset_position != target;
+}
+
+// 通过 Java 侧 AinoImeView 的 showIme/hideIme 弹收软键盘（带 InputConnection
+// 的 View 才有资格 serve，纯 C 的 ANativeActivity_showSoftInput 会被拒绝）
+inline void android_ime_show(AndroidState* s, bool show) {
+    if (!s || !s->app) return;
+    android_ime_call(s->app, show ? "showIme" : "hideIme");
+}
+
+// -----------------------------------------------------------------------------
+//  文字：AFontMatcher 选字 + FreeType 光栅化
+// -----------------------------------------------------------------------------
+class AndroidTextRenderer final : public TextRenderer {
+public:
+    void init(float dpi_scale, const std::string& family, const std::string& mono) override {
+        (void)dpi_scale;
+        family_ = family.empty() ? std::string("sans-serif") : family;
+        mono_   = mono.empty() ? std::string("monospace") : mono;
+        // FreeType：Android 上没有可 dlopen 的公开 libfreetype，构建脚本在
+        // 配置期下载官方源码包并静态链接（裁剪到 truetype+sfnt+smooth+psnames）。
+        ready_ = FT_Init_FreeType(&ft_) == 0;
+        matcher_ = AFontMatcher_create();
+        if (!ready_ || !matcher_)
+            android_diag("text init failed: freetype=%d matcher=%d family='%s' mono='%s'",
+                         ready_ ? 1 : 0, matcher_ ? 1 : 0, family_.c_str(), mono_.c_str());
+    }
+
+    void release() override {
+        for (auto& kv : faces_) if (kv.second.face) FT_Done_Face(kv.second.face);
+        faces_.clear();
+        glyphs_.clear();
+        glyph_bytes_ = 0;
+        match_cache_.clear();
+        metrics_.clear();
+        if (matcher_) { AFontMatcher_destroy(matcher_); matcher_ = nullptr; }
+        if (ft_) { FT_Done_FreeType(ft_); ft_ = nullptr; }
+        ready_ = false;
+    }
+
+    float measure(const std::string& utf8, float size, int weight) override {
+        float w = 0.0f;
+        if (sum_advances(utf8, size, weight, false, w)) return w;
+        return float(utf8_count(utf8)) * size * 0.55f;
+    }
+    float measure_mono(const std::string& utf8, float size, int weight) override {
+        float w = 0.0f;
+        if (sum_advances(utf8, size, weight, true, w)) return w;
+        return measure(utf8, size, weight);
+    }
+    float ascent(float size, int weight) override {
+        if (const Metrics* m = metrics_for(size, weight, false)) return float(m->asc);
+        return size * 0.8f;
+    }
+    float ascent_mono(float size, int weight) override {
+        if (const Metrics* m = metrics_for(size, weight, true)) return float(m->asc);
+        return ascent(size, weight);
+    }
+    float line_height(float size, int weight) override {
+        if (const Metrics* m = metrics_for(size, weight, false)) return float(m->asc + m->desc);
+        return size * 1.4f;
+    }
+    void draw(Canvas& cv, const std::string& utf8, float x, float y_top,
+              float size, int weight, const Color& c, const Rect& clip) override {
+        draw_impl(cv, utf8, x, y_top, size, weight, c, clip, false);
+    }
+    void draw_mono(Canvas& cv, const std::string& utf8, float x, float y_top,
+                   float size, int weight, const Color& c, const Rect& clip) override {
+        draw_impl(cv, utf8, x, y_top, size, weight, c, clip, true);
+    }
+
+private:
+    struct Face {
+        FT_Face face = nullptr;
+        int index = 0;
+        int px = 0;             // 当前设置的像素字号（换字号要重新 FT_Set_Pixel_Sizes）
+    };
+    struct Glyph {
+        int left = 0, top = 0, w = 0, h = 0;
+        int adv = 0;            // 26.6 定点
+        std::vector<uint8_t> gray;
+    };
+    struct Metrics { int asc = 0, desc = 0; };
+    struct FontRef { std::string path; int index = 0; bool valid = false; };
+
+    // Ui 的字重取值五花八门（400/510/610/730…），Android 的静态字重是离散档位，
+    // 按区间折到最近的一档。AFontMatcher_setStyle 的权重语义与 CSS 一致。
+    static uint32_t weight_bucket(int weight) {
+        if (weight < 350) return AFONT_WEIGHT_LIGHT;        // 300
+        if (weight < 450) return AFONT_WEIGHT_NORMAL;       // 400
+        if (weight < 550) return AFONT_WEIGHT_MEDIUM;       // 500
+        if (weight < 650) return AFONT_WEIGHT_SEMI_BOLD;    // 600
+        return AFONT_WEIGHT_BOLD;                           // 700
+    }
+    static uint64_t cache_key(bool mono, int wb, uint32_t cp, int px) {
+        return (uint64_t(mono ? 1 : 0) << 57) | (uint64_t(uint32_t(wb) & 0x3FF) << 47)
+             | (uint64_t(cp) << 11) | uint64_t(uint32_t(px) & 0x7FF);
+    }
+    static uint64_t font_key(bool mono, int wb, uint32_t cp) {
+        return (uint64_t(mono ? 1 : 0) << 57) | (uint64_t(uint32_t(wb) & 0x3FF) << 47) | cp;
+    }
+    static uint64_t face_key(const FontRef& ref) {
+        return uint64_t(std::hash<std::string>{}(ref.path)) ^ (uint64_t(uint32_t(ref.index)) << 32) ^ 0x9E3779B9u;
+    }
+
+    // 按字符找字体：matcher 以"这个码点"为输入，命中结果按 (家族槽, 字重档, 码点)
+    // 缓存 —— 选字只跟家族/字重/文字有关，跟字号无关，暖机后零开销。
+    const FontRef& resolve_font(uint32_t cp, int wb, bool mono) {
+        const uint64_t key = font_key(mono, wb, cp);
+        const auto found = match_cache_.find(key);
+        if (found != match_cache_.end()) return found->second;
+        FontRef ref;
+        if (matcher_) {
+            uint16_t units[2] = {0, 0};
+            uint32_t n = 1;
+            if (cp >= 0x10000) {
+                const uint32_t v = cp - 0x10000;
+                units[0] = uint16_t(0xD800 + (v >> 10));
+                units[1] = uint16_t(0xDC00 + (v & 0x3FF));
+                n = 2;
+            } else units[0] = uint16_t(cp);
+            AFontMatcher_setStyle(matcher_, uint32_t(weight_bucket(wb)), false);
+            uint32_t run = 0;
+            AFont* font = AFontMatcher_match(matcher_, mono ? mono_.c_str() : family_.c_str(),
+                                             units, n, &run);
+            if (font) {
+                const char* path = AFont_getFontFilePath(font);
+                if (path && *path) { ref.path = path; ref.index = int(AFont_getCollectionIndex(font)); ref.valid = true; }
+                AFont_close(font);
+            }
+        }
+        return match_cache_.emplace(key, ref).first->second;
+    }
+
+    Face* obtain_face(const FontRef& ref) {
+        if (!ref.valid || !ready_) return nullptr;
+        const uint64_t key = face_key(ref);
+        const auto found = faces_.find(key);
+        if (found != faces_.end()) return &found->second;
+        FT_Face face = nullptr;
+        const FT_Error open_error = FT_New_Face(ft_, ref.path.c_str(), ref.index, &face);
+        if (open_error != 0) {
+            android_diag("FT_New_Face FAILED: %s idx=%d err=0x%x", ref.path.c_str(), ref.index, open_error);
+            // 记住失败结果，别对同一个文件反复打开
+            return &(faces_.emplace(key, Face{}).first->second);
+        }
+        Face entry;
+        entry.face = face;
+        entry.index = ref.index;
+        return &(faces_.emplace(key, entry).first->second);
+    }
+
+    // 主字体的全局度量（ascent/line_height 的稳定来源）
+    const Metrics* metrics_for(float size, int weight, bool mono) {
+        const int px = std::max(1, int(size + 0.5f));
+        const int wb = int(weight_bucket(weight));
+        const uint64_t key = cache_key(mono, wb, 0x20, px);   // 用空格所在的主字体
+        const auto found = metrics_.find(key);
+        if (found != metrics_.end()) return found->second.valid ? &found->second : nullptr;
+        Face* f = obtain_face(resolve_font(' ', wb, mono));
+        MetricsEntry m;
+        if (f && f->face) {
+            if (f->px != px) { FT_Set_Pixel_Sizes(f->face, 0, unsigned(px)); f->px = px; }
+            m.asc  = int((f->face->size->metrics.ascender + 63) / 64);
+            m.desc = int((64 - f->face->size->metrics.descender + 63) / 64);
+            m.valid = true;
+        } else { m.asc = int(size * 0.8f); m.desc = int(size * 0.35f); m.valid = false; }
+        return &(metrics_.emplace(key, m).first->second);
+    }
+
+    const Glyph& glyph_for(uint32_t cp, float size, int weight, bool mono) {
+        const int px = std::max(1, int(size + 0.5f));
+        const int wb = int(weight_bucket(weight));
+        const uint64_t key = cache_key(mono, wb, cp, px);
+        const auto found = glyphs_.find(key);
+        if (found != glyphs_.end()) return found->second;
+        // 缓存预算：超了整体清空（X11 用逐条 reap；这里是 P0，先选简单正确的）
+        if (glyph_bytes_ > uint64_t(4u << 20)) {
+            glyphs_.clear();
+            glyph_bytes_ = 0;
+        }
+        Glyph g;
+        const FontRef& ref = resolve_font(cp, wb, mono);
+        if (Face* f = obtain_face(ref); f && f->face) {
+            if (f->px != px) { FT_Set_Pixel_Sizes(f->face, 0, unsigned(px)); f->px = px; }
+            const uint32_t gi = FT_Get_Char_Index(f->face, cp);
+            if (gi && FT_Load_Glyph(f->face, gi, FT_LOAD_RENDER | FT_LOAD_TARGET_NORMAL) == 0) {
+                const FT_GlyphSlot slot = f->face->glyph;
+                const FT_Bitmap& bm = slot->bitmap;
+                g.left = slot->bitmap_left;
+                g.top  = slot->bitmap_top;
+                g.adv  = int(slot->advance.x);
+                if (bm.pitch >= 0 && (bm.pixel_mode == FT_PIXEL_MODE_GRAY || bm.pixel_mode == FT_PIXEL_MODE_NONE)) {
+                    g.w = int(bm.width);
+                    g.h = int(bm.rows);
+                    g.gray.resize(size_t(g.w) * size_t(g.h));
+                    for (int r = 0; r < g.h; ++r)
+                        std::memcpy(&g.gray[size_t(r) * size_t(g.w)], bm.buffer + size_t(r) * size_t(bm.pitch),
+                                    size_t(g.w));
+                }
+                glyph_bytes_ += uint64_t(g.gray.capacity());
+            }
+            if (!g.adv) g.adv = int(px) << 6;
+        } else {
+            g.adv = int(size * 0.6f * 64.0f);   // 没有可用字体：给个宽度让布局不至于塌
+        }
+        return glyphs_.emplace(key, std::move(g)).first->second;
+    }
+
+    bool sum_advances(const std::string& utf8, float size, int weight, bool mono, float& out) {
+        if (utf8.empty() || !ready_) return false;
+        out = 0.0f;
+        size_t i = 0;
+        while (i < utf8.size()) {
+            uint32_t cp = 0;
+            const int n = utf8_decode_n(utf8.c_str() + i, utf8.size() - i, &cp);
+            i += size_t(n < 1 ? 1 : n);
+            out += float(glyph_for(cp, size, weight, mono).adv) * (1.0f / 64.0f);
+        }
+        return true;
+    }
+
+    void draw_impl(Canvas& cv, const std::string& utf8, float x, float y_top,
+                   float size, int weight, const Color& c, const Rect& clip, bool mono) {
+        if (utf8.empty() || !ready_) return;
+        const Metrics* m = metrics_for(size, weight, mono);
+        const int baseline = int(std::floor(y_top + 0.5f)) + (m ? m->asc : int(size * 0.8f));
+        int pen = int(x * 64.0f + 0.5f);   // 26.6 定点，避免逐字累积误差
+        int clip_x0 = cv.clipped ? std::max(0, cv.clip_x0) : 0;
+        int clip_y0 = cv.clipped ? std::max(0, cv.clip_y0) : 0;
+        int clip_x1 = cv.clipped ? std::min(cv.w, cv.clip_x1) : cv.w;
+        int clip_y1 = cv.clipped ? std::min(cv.h, cv.clip_y1) : cv.h;
+        if (clip.w >= 0.0f) {
+            clip_x0 = std::max(clip_x0, int(std::ceil(clip.x)));
+            clip_y0 = std::max(clip_y0, int(std::ceil(clip.y)));
+            clip_x1 = std::min(clip_x1, int(std::ceil(clip.right())));
+            clip_y1 = std::min(clip_y1, int(std::ceil(clip.bottom())));
+        }
+        if (clip_x1 <= clip_x0 || clip_y1 <= clip_y0) return;
+        size_t i = 0;
+        while (i < utf8.size()) {
+            uint32_t cp = 0;
+            const int n = utf8_decode_n(utf8.c_str() + i, utf8.size() - i, &cp);
+            i += size_t(n < 1 ? 1 : n);
+            const Glyph& g = glyph_for(cp, size, weight, mono);
+            const int gx = (pen >> 6) + g.left;
+            const int gy = baseline - g.top;
+            if (g.w > 0 && g.h > 0) {
+                const int x0 = std::max(gx, clip_x0), x1 = std::min(gx + g.w, clip_x1);
+                const int y0 = std::max(gy, clip_y0), y1 = std::min(gy + g.h, clip_y1);
+                for (int py = y0; py < y1 && x1 > x0; ++py) {
+                    const uint8_t* row = g.gray.data() + size_t(py - gy) * size_t(g.w) + size_t(x0 - gx);
+                    cv.blend_mask_row8(py, x0, x1, c, row);
+                }
+            }
+            pen += g.adv;
+        }
+    }
+
+    FT_Library ft_ = nullptr;
+    AFontMatcher* matcher_ = nullptr;
+    bool ready_ = false;
+    std::string family_, mono_;
+    std::unordered_map<uint64_t, Face> faces_;
+    std::unordered_map<uint64_t, Glyph> glyphs_;
+    std::unordered_map<uint64_t, FontRef> match_cache_;
+    struct MetricsEntry : Metrics { bool valid = false; };
+    std::unordered_map<uint64_t, MetricsEntry> metrics_;
+    uint64_t glyph_bytes_ = 0;
+};
+
+// -----------------------------------------------------------------------------
+//  surface 生命周期与输入
+// -----------------------------------------------------------------------------
+// 通用唤醒管道的 looper 回调：后台 wake()/IME 提交醒来即重绘（UI 线程执行）
+inline int android_wake_cb(int fd, int events, void* data) {
+    auto* s = static_cast<AndroidState*>(data);
+    if (s && s->owner && s->owner->wake_signal.consume()) {
+        s->owner->need_frame = true;
+        s->content_render_next = true;
+    }
+    return 1;   // 继续接收
+}
+
+// insets 唤醒管道的 looper 回调：排空字节并排定一帧（与 poll 同线程，无竞争）
+inline int android_ime_wake_cb(int fd, int events, void* data) {
+    auto* s = static_cast<AndroidState*>(data);
+    if (s && android_ime_wake_signal().consume()) {
+        if (s->owner) s->owner->need_frame = true;
+    }
+    return 1;   // 继续接收
+}
+
+
+// (re)绑定 surface：算密度与 render_scale，设置缓冲几何，刷新逻辑尺寸。
+// 转屏 / 分屏都会走这里；Ui 对象不动，输入框内容和滚动位置得以保留。
+inline void android_surface_resized(AndroidState* s) {
+    Window::Impl* o = s->owner;
+    ANativeWindow* win = s->surface;
+    if (!o || !win) return;
+    s->release_frame();
+    o->display_refresh(android_display_refresh(s->app));
+    int32_t density = ACONFIGURATION_DENSITY_NONE;
+    if (s->app && s->app->config) density = AConfiguration_getDensity(s->app->config);
+    if (density <= 0) density = 160;
+    const float ds = o->cfg.high_dpi ? clampf(float(density) / 160.0f, 1.0f, 4.0f) : 1.0f;
+    // render_scale：0 = 跟满当前窗口的物理分辨率（清晰度优先；每次窗口尺寸
+    // 变化都按新尺寸重设缓冲，转屏/分屏自动跟随）。想省电可以显式给 <1 的值。
+    float rs = o->cfg.render_scale;
+    if (!std::isfinite(rs) || rs <= 0.0f) rs = 1.0f;
+    rs = clampf(rs, 0.25f, 1.0f);
+    // 先恢复系统尺寸；否则重复 resize 会再次缩小上一次已经缩放过的缓冲。
+    ANativeWindow_setBuffersGeometry(win, 0, 0, WINDOW_FORMAT_RGBA_8888);
+    const int32_t pw = ANativeWindow_getWidth(win);
+    const int32_t ph = ANativeWindow_getHeight(win);
+    if (pw <= 0 || ph <= 0) return;
+    s->device_scale = ds;
+    s->render_scale = rs;
+    s->pw = pw;
+    s->ph = ph;
+    const int bw = std::max(1, int(float(pw) * rs + 0.5f));
+    const int bh = std::max(1, int(float(ph) * rs + 0.5f));
+    ANativeWindow_setBuffersGeometry(win, bw, bh, WINDOW_FORMAT_RGBA_8888);
+    o->scale = ds * rs;
+    o->client_w = bw;
+    o->client_h = bh;
+    o->need_frame = true;
+}
+
+inline int android_map_keycode(int32_t keycode) {
+    if (keycode >= AKEYCODE_A && keycode <= AKEYCODE_Z) return int('A') + (keycode - AKEYCODE_A);
+    if (keycode >= AKEYCODE_0 && keycode <= AKEYCODE_9) return int('0') + (keycode - AKEYCODE_0);
+    switch (keycode) {
+        case AKEYCODE_DEL:         return KEY_BACKSPACE;
+        case AKEYCODE_FORWARD_DEL: return KEY_DELETE;
+        case AKEYCODE_TAB:         return KEY_TAB;
+        case AKEYCODE_ENTER:
+        case AKEYCODE_NUMPAD_ENTER:return KEY_ENTER;
+        case AKEYCODE_ESCAPE:      return KEY_ESC;
+        case AKEYCODE_SPACE:       return KEY_SPACE;
+        case AKEYCODE_DPAD_LEFT:   return KEY_LEFT;
+        case AKEYCODE_DPAD_RIGHT:  return KEY_RIGHT;
+        case AKEYCODE_DPAD_UP:     return KEY_UP;
+        case AKEYCODE_DPAD_DOWN:   return KEY_DOWN;
+        case AKEYCODE_MOVE_HOME:   return KEY_HOME;
+        case AKEYCODE_MOVE_END:    return KEY_END;
+        case AKEYCODE_PAGE_UP:     return KEY_PAGEUP;
+        case AKEYCODE_PAGE_DOWN:   return KEY_PAGEDOWN;
+        case AKEYCODE_SHIFT_LEFT:
+        case AKEYCODE_SHIFT_RIGHT: return KEY_SHIFT;
+        case AKEYCODE_CTRL_LEFT:
+        case AKEYCODE_CTRL_RIGHT:  return KEY_CTRL;
+        case AKEYCODE_ALT_LEFT:
+        case AKEYCODE_ALT_RIGHT:   return KEY_ALT;
+        case AKEYCODE_F1: return KEY_F1;  case AKEYCODE_F2: return KEY_F2;
+        case AKEYCODE_F3: return KEY_F3;  case AKEYCODE_F4: return KEY_F4;
+        case AKEYCODE_F5: return KEY_F5;  case AKEYCODE_F6: return KEY_F6;
+        case AKEYCODE_F7: return KEY_F7;  case AKEYCODE_F8: return KEY_F8;
+        case AKEYCODE_F9: return KEY_F9;  case AKEYCODE_F10: return KEY_F10;
+        case AKEYCODE_F11: return KEY_F11; case AKEYCODE_F12: return KEY_F12;
+        default: return 0;
+    }
+}
+
+// 字符级输入：软键盘在没有 InputConnection 时会退化成硬件风格的按键流，
+// 硬件键盘也是同一通道 —— 把 AKEYCODE 折算成 ASCII 塞进 text_in。
+// 组合输入（拼音组字等走 commitText 的 IME 路径）没有 C 接口，仍需 Java 桥。
+inline int android_keycode_char(int32_t keycode, bool shift) {
+    if (keycode >= AKEYCODE_A && keycode <= AKEYCODE_Z)
+        return (shift ? 'A' : 'a') + (keycode - AKEYCODE_A);
+    if (keycode >= AKEYCODE_0 && keycode <= AKEYCODE_9)
+        return '0' + (keycode - AKEYCODE_0);
+    switch (keycode) {
+        case AKEYCODE_SPACE:          return ' ';
+        case AKEYCODE_COMMA:          return ',';
+        case AKEYCODE_PERIOD:         return '.';
+        case AKEYCODE_MINUS:          return shift ? '_' : '-';
+        case AKEYCODE_EQUALS:         return shift ? '+' : '=';
+        case AKEYCODE_LEFT_BRACKET:   return shift ? '{' : '[';
+        case AKEYCODE_RIGHT_BRACKET:  return shift ? '}' : ']';
+        case AKEYCODE_BACKSLASH:      return shift ? '|' : '\\';
+        case AKEYCODE_SEMICOLON:      return shift ? ':' : ';';
+        case AKEYCODE_APOSTROPHE:     return shift ? '"' : '\'';
+        case AKEYCODE_SLASH:          return shift ? '?' : '/';
+        case AKEYCODE_AT:             return '@';
+        case AKEYCODE_PLUS:           return '+';
+        case AKEYCODE_STAR:           return '*';
+        case AKEYCODE_POUND:          return '#';
+        default:                      return 0;
+    }
+}
+
+inline void android_handle_key(AndroidState* s, AInputEvent* e, bool down) {
+    const int32_t code = AKeyEvent_getKeyCode(e);
+    // 字符级输入：首按与自动重复都产字；Ctrl/Alt 组合键不产字
+    //（与桌面 WM_CHAR / XLookupString 的语义一致）。
+    if (down && !s->key_down[KEY_CTRL] && !s->key_down[KEY_ALT]) {
+        const bool shift = (AKeyEvent_getMetaState(e) & AMETA_SHIFT_ON) != 0;
+        const int ch = android_keycode_char(code, shift);
+        if (ch) {
+            s->text_in.push_back(char(ch));
+            s->owner->need_frame = true;
+        }
+    }
+    const int key = android_map_keycode(code);
+    if (key <= 0 || key >= KEY_COUNT) return;
+    if (down) {
+        const int32_t os_repeat = AKeyEvent_getRepeatCount(e);
+        if (s->key_down[key] && os_repeat > 0) {
+            // 按住不放：只累计 key_repeat（对齐 Win32 WM_KEYDOWN bit30 的语义）
+            const int32_t count = std::max(1, os_repeat);
+            s->key_repeat[key] = uint8_t(std::min(255, int(s->key_repeat[key]) + int(count)));
+        } else if (!s->key_down[key]) {
+            // 首按。修饰位在按下这一刻定格
+            s->key_down[key] = true;
+            s->key_pressed[key] = true;
+            s->key_ctrl[key]  = s->key_down[KEY_CTRL];
+            s->key_shift[key] = s->key_down[KEY_SHIFT];
+            s->key_alt[key]   = s->key_down[KEY_ALT];
+        }
+    } else {
+        s->key_down[key] = false;
+    }
+    s->owner->need_frame = true;
+    s->owner->move_only = false;
+    s->content_render_next = true;
+    s->owner->next_frame_at = std::chrono::steady_clock::now();
+}
+
+inline void android_touch_begin(AndroidState* s, float px, float py) {
+    const float ds = s->owner->scale / s->render_scale;
+    const uint64_t now = android_now_ms();
+    s->mx = px;
+    s->my = py;
+    // 双击判定与 Wayland 同款：400ms 内、位移小于约 5 逻辑像素。
+    const float dx = px - s->click_x, dy = py - s->click_y;
+    s->clicks = (now - s->click_time_ms < 400 && dx * dx + dy * dy < 25.0f * ds * ds) ? 2 : 1;
+    s->click_time_ms = now;
+    s->click_x = px;
+    s->click_y = py;
+    s->gesture_axis = 0;
+    s->touch_scroll = false;
+    s->touch_start_x = px;
+    s->touch_start_y = py;
+    s->touch_last_y = py;
+    s->btn_down[0] = true;
+    s->btn_pressed[0] = true;
+}
+
+// 手势阈值（逻辑像素）。Android 的 touch slop 是 8dp，但竖持拇指按下按钮时
+// 的自然漂移常达 10~15px，阈值太小会把"想点击"误判成"想滚动"—— 表现是
+// 按下有反馈、抬手却不生效（多点几次才中，且状态直接跳变、跳过动画）。
+inline constexpr float kAinoTouchSlop = 24.0f;
+
+inline void android_touch_move(AndroidState* s, float px, float py) {
+    const float ds = s->owner->scale / s->render_scale;
+    s->mx = px;
+    s->my = py;
+    if (!s->btn_down[0] && s->gesture_axis != 1) { s->mx = px; s->my = py; return; }
+    const float dx = px - s->touch_start_x, dy = py - s->touch_start_y;
+    if (s->gesture_axis == 0) {
+        // 方向未定：超过阈值后按主导轴锁死，本次触摸不再改判。
+        // 纵向要"明显竖直"（|dy| ≥ 1.5|dx|）才算滚动意图 —— 斜着滑不算。
+        const float threshold = kAinoTouchSlop * ds;
+        if (std::fabs(dx) < threshold && std::fabs(dy) < threshold) {
+            s->mx = px;   // 阈值内也更新位置：滑块跟手需要
+            s->my = py;
+            return;
+        }
+        if (std::fabs(dy) >= std::fabs(dx) * 1.5f) {
+            s->gesture_axis = 1;   // 竖向 → 滚动：控件不再"按住"
+            s->touch_scroll = true;
+            s->btn_down[0] = false;
+            s->btn_pressed[0] = false; // DOWN/MOVE may be drained before the same frame.
+        } else {
+            s->gesture_axis = 2;   // 横向 → 保持按压拖动（滑块、拖动条跟手）。
+        }
+    }
+    if (s->gesture_axis == 1) {
+        // 手指向下（py 增大）= 想看上面的内容 = 滚轮向上（正值），与 X11 Button4 同号。
+        s->wheel += (py - s->touch_last_y) / (40.0f * ds);
+        s->touch_last_y = py;
+    } else {
+        s->mx = px;
+        s->my = py;
+    }
+}
+
+inline void android_touch_end(AndroidState* s, bool cancel, float py) {
+    s->scroll_rows.release();
+    if (cancel || s->touch_scroll) s->btn_pressed[0] = false;
+    if (!cancel) {
+        // Once scrolling owns the gesture, UP must never become a click, even
+        // if the finger returns near the starting point.
+        if (!s->touch_scroll) {
+            s->btn_released[0] = true;
+            s->ime_tap_rearm = true;   // 一次点击完成：可能意图唤出键盘（由 ime_pos 决定）
+        }
+    }
+    s->btn_down[0] = false;
+    s->gesture_axis = 0;
+    s->touch_scroll = false;
+}
+
+inline int32_t android_handle_input(AndroidApp* app, AInputEvent* e) {
+    auto* s = static_cast<AndroidState*>(app->userData);
+    if (!s || !s->owner) return 0;
+    const int32_t type = AInputEvent_getType(e);
+    if (type == AINPUT_EVENT_TYPE_MOTION) {
+        // v1 只跟第一根手指：POINTER_DOWN 视为转滚动，POINTER_UP 只在抬起的是
+        // 指针 0 时才当作抬手（Android 移除指针后其余指针的下标会前移，不追）。
+        const uint32_t action = uint32_t(AMotionEvent_getAction(e)) & AMOTION_EVENT_ACTION_MASK;
+        const float px = AMotionEvent_getX(e, 0);
+        const float py = AMotionEvent_getY(e, 0);
+        switch (action) {
+            case AMOTION_EVENT_ACTION_DOWN:
+                android_touch_begin(s, px, py);
+                break;
+            case AMOTION_EVENT_ACTION_POINTER_DOWN:
+                if (s->gesture_axis != 1) {   // 第二根手指：一律转入滚动
+                    s->gesture_axis = 1;
+                    s->touch_scroll = true;
+                    s->btn_down[0] = false;
+                    s->btn_pressed[0] = false;
+                    s->touch_last_y = py;
+                }
+                break;
+            case AMOTION_EVENT_ACTION_MOVE:
+                android_touch_move(s, px, py);
+                break;
+            case AMOTION_EVENT_ACTION_UP:
+                s->mx = px; s->my = py;
+                android_touch_end(s, false, py);
+                break;
+            case AMOTION_EVENT_ACTION_POINTER_UP: {
+                const uint32_t index = (uint32_t(AMotionEvent_getAction(e)) & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >> 8;
+                if (index == 0) android_touch_end(s, false, py);
+                break;
+            }
+            case AMOTION_EVENT_ACTION_CANCEL:
+                android_touch_end(s, true, py);
+                break;
+            default: return 0;
+        }
+        s->owner->need_frame = true;
+        s->owner->move_only = false;
+        s->content_render_next = true;   // 源头标记：触摸是内容变化，全量重绘
+        // 点击边沿立即出帧，避免快速点击的按下与抬起被合并；连续移动
+        // 保留已有截止时间，累计位移只在下一次正常出帧时消费。
+        if (action != AMOTION_EVENT_ACTION_MOVE)
+            s->owner->next_frame_at = std::chrono::steady_clock::now() - std::chrono::milliseconds(1);
+        return 1;
+    }
+    if (type == AINPUT_EVENT_TYPE_KEY) {
+        const int32_t code = AKeyEvent_getKeyCode(e);
+        if (code == AKEYCODE_BACK) {
+            // 键盘开着：BACK 先收键盘，不退出应用；否则交给系统退出 Activity。
+            if (s->ime_shown) {
+                android_ime_show(s, false);
+                s->ime_shown = false;
+                return 1;
+            }
+            return 0;
+        }
+        const int32_t action = AKeyEvent_getAction(e);
+        if (action == AKEY_EVENT_ACTION_DOWN) android_handle_key(s, e, true);
+        else if (action == AKEY_EVENT_ACTION_UP) android_handle_key(s, e, false);
+        return 1;
+    }
+    return 0;
+}
+
+inline void android_handle_cmd(AndroidApp* app, int32_t cmd) {
+    // Window 还没构造（android_run 等窗口阶段）：只有 DESTROY 值得理会，
+    // 它由 destroyRequested 体现，其余命令等窗口就绪后再来。
+    auto* s = static_cast<AndroidState*>(app->userData);
+    if (!s) return;
+    Window::Impl* o = s->owner;
+    switch (cmd) {
+        case AINO_APP_CMD_INIT_WINDOW:
+            if (app->window && app->window != s->surface) s->surface = app->window;
+            s->release_frame();
+            android_surface_resized(s);
+            o->need_frame = true;
+            break;
+        case AINO_APP_CMD_TERM_WINDOW:
+            s->release_frame();
+            s->surface = nullptr;
+            o->canvas.px = nullptr;      // render() 守卫见 surface 为空即跳过
+            break;
+        case AINO_APP_CMD_WINDOW_RESIZED:
+        case AINO_APP_CMD_CONTENT_RECT_CHANGED:
+        case AINO_APP_CMD_CONFIG_CHANGED:
+            if (s->surface) android_surface_resized(s);
+            break;
+        case AINO_APP_CMD_GAINED_FOCUS:
+            s->paint.valid = false;
+            o->need_frame = true;
+            break;
+        case AINO_APP_CMD_LOST_FOCUS:
+            // 失焦清修饰键与按住状态（对齐桌面端 WM_KILLFOCUS / FocusOut 语义）
+            for (int i = 0; i < KEY_COUNT; ++i) s->key_down[i] = false;
+            for (int i = 0; i < 3; ++i) s->btn_down[i] = false;
+            s->gesture_axis = 0;
+            s->touch_scroll = false;
+            s->scroll_rows.release();
+            o->need_frame = true;
+            break;
+        case AINO_APP_CMD_PAUSE:
+            s->release_frame();
+            s->paused = true;
+            break;
+        case AINO_APP_CMD_RESUME:
+            s->paused = false;
+            o->display_refresh(android_display_refresh(s->app));
+            o->need_frame = true;
+            break;
+        case AINO_APP_CMD_DESTROY:
+            s->paused = true;
+            s->surface = nullptr;
+            o->canvas.px = nullptr;
+            o->running = false;
+            break;
+        default: break;
+    }
+    if (cmd != AINO_APP_CMD_PAUSE) s->content_render_next = true;
+    o->wake_signal.notify();
+}
+
+inline void android_feed_input(AndroidState* s) {
+    Window::Impl* o = s->owner;
+    Ui::Impl* u = o->ui.impl;
+    Input& in = u->input;
+    // 触摸坐标是**窗口物理像素**（1080 宽那一侧）；转逻辑坐标只除设备密度，
+    // 不能含 render_scale —— 缓冲是低分辨率渲染、系统放大显示的，逻辑坐标
+    // 必须回到"窗口/密度"那一侧，否则点击命中区会整体偏移 render_scale 倍。
+    // 软键盘弹出时呈现整页上移 ime_pan：屏幕上的一点对应布局里更低的内容，
+    // 命中判定要加回平移量。
+    const float ds = s->device_scale;
+    const Vec2 prev = in.mouse;
+    in.mouse = Vec2(s->mx / ds, (s->my + float(s->ime_pan) / s->render_scale) / ds);
+    in.mouse_prev = prev;
+    in.mouse_delta = Vec2(in.mouse.x - prev.x, in.mouse.y - prev.y);
+    in.touch_scrolling = s->touch_scroll || (s->wheel != 0.f && !s->btn_down[0]);
+    in.pointer_hover = !in.touch_scrolling && (s->btn_down[0] || s->btn_released[0]);
+    if (in.touch_scrolling || (!s->btn_down[0] && !s->btn_released[0])) {
+        u->active = 0; u->active_scope_id = 0;
+    }
+    for (int i = 0; i < 3; ++i) { in.pressed[i] = s->btn_pressed[i]; in.released[i] = s->btn_released[i]; in.down[i] = s->btn_down[i]; }
+    in.wheel = s->wheel;
+    in.double_click = (s->clicks >= 2);
+    in.click_count = s->clicks;
+    in.text_input = s->text_in;
+    in.text_edits.clear();
+    in.text_edits.swap(s->ime_edits);
+    for (int i = 0; i < KEY_COUNT; ++i) {
+        in.key_down[i] = s->key_down[i]; in.key_pressed[i] = s->key_pressed[i];
+        in.key_repeat[i] = s->key_repeat[i];
+        in.key_ctrl[i] = s->key_ctrl[i]; in.key_shift[i] = s->key_shift[i]; in.key_alt[i] = s->key_alt[i];
+    }
+    in.dragging = s->btn_down[0];
+    for (int i = 0; i < 3; ++i) { s->btn_pressed[i] = false; s->btn_released[i] = false; }
+    s->wheel = 0.0f; s->clicks = 0; s->text_in.clear();
+    for (int i = 0; i < KEY_COUNT; ++i) { s->key_pressed[i] = false; s->key_repeat[i] = 0; }
+}
+
+// 驱动 glue 的 ALooper 源（cmd + input），把就绪的命令与输入事件全部处理掉。
+// timeout_ms = 0 不等待；<0 阻塞到有事件。
+// 输入队列处理：取事件 → 预派发 → 交给应用 → 结束事件
+inline void android_process_input(AndroidApp* app) {
+    if (!app->inputQueue) return;
+    AInputEvent* event = nullptr;
+    while (AInputQueue_getEvent(app->inputQueue, &event) >= 0) {
+        if (AInputQueue_preDispatchEvent(app->inputQueue, event)) continue;
+        int32_t handled = 0;
+        if (app->onInputEvent) handled = app->onInputEvent(app, event);
+        AInputQueue_finishEvent(app->inputQueue, event, handled);
+    }
+}
+
+// 输入队列的 looper 回调
+inline int android_input_cb(int fd, int events, void* data) {
+    android_process_input(static_cast<AndroidApp*>(data));
+    return 1;
+}
+
+inline bool android_dispatch_pending(AndroidApp* app);
+
+inline int android_command_cb(int, int, void* data) {
+    static_cast<AndroidApp*>(data)->commands.consume();
+    return 1;
+}
+
+// 生命周期交接须先于下一次输入或绘制。所有唤醒源都注册在 looper 上，
+// timeout_ms<0 时可以真正等待事件，不需要固定频率轮询。
+inline void android_pump(AndroidApp* app, int timeout_ms) {
+    if (!app || !app->looper) return;
+    if (android_dispatch_pending(app) || app->destroyRequested) return;
+    ALooper_pollOnce(timeout_ms, nullptr, nullptr, nullptr);
+    android_dispatch_pending(app);
+}
+
+inline void android_create(Window* self, const WindowConfig& cfg) {
+    Window::Impl* o = self->impl;
+    detail::AndroidApp* app = android_app_ref();
+    if (!app) {
+        android_trace("android_create: 不在 android_run 内，无法创建窗口");
+        return;   // ok() == false
+    }
+    if (!cfg.native_surface) {
+        android_trace("android_create: 需要 WindowConfig::native_surface（由 android_run 提供）");
+        return;
+    }
+    auto* s = new AndroidState();
+    char profile_property[PROP_VALUE_MAX]{};
+    __system_property_get("debug.aino.profile", profile_property);
+    s->profile = profile_property[0] == '1';
+    if (s->profile) o->ui.impl->prof_on = true;
+    s->owner = o;
+    s->app = app;
+    s->paused = app->activity_paused;
+    o->native = s;
+    app->userData = s;
+    app->onAppCmd = android_handle_cmd;
+    app->onInputEvent = android_handle_input;
+    android_watch_refresh(s);
+    if (app->window) { s->surface = app->window; android_surface_resized(s); }
+    {
+        std::lock_guard<std::mutex> lock(android_ime_mutex());
+        android_ime_edits().clear();
+        android_ime_keys().clear();
+        android_ime_inset() = 0;
+        android_ime_wake_signal().consume();
+        if (++android_ime_generation() == 0) ++android_ime_generation();
+        android_ime_owner() = o;
+    }
+    // JNI 写入的信号就是 looper 监听的信号；进程内复用这一个管道，
+    // 不再分配未使用、销毁时又不能回收的额外 fd。
+    if (ALooper_addFd(app->looper, android_ime_wake_signal().read_descriptor(),
+            ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT, android_ime_wake_cb, s) <= 0
+        || ALooper_addFd(app->looper, o->wake_signal.read_descriptor(),
+            ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT, android_wake_cb, s) <= 0) {
+        android_diag("wake fd 注册失败：窗口无法安全等待事件");
+        android_destroy(self);
+        return;
+    }
+
+    // 软键盘桥（可选）：类名由应用指定，缺失时只是没有软键盘，应用照常运行
+    android_ime_class_name() = cfg.ime_java_class;
+    if (!android_ime_class_name().empty()) {
+        android_ime_call(app, "attach");
+    }
+
+    AndroidTextRenderer* tr = new AndroidTextRenderer();
+    tr->init(o->scale, o->theme.font_family, o->theme.font_family_mono);
+    o->text = tr;
+    o->ui.impl->text = tr;
+    o->ui.impl->canvas = &o->canvas;
+    // 输入框聚焦时唤出软键盘：Ui 在绘制聚焦输入框的帧里回调 ime_pos，
+    // 经 Java 桥（AinoImeView.showIme，它 serve 了 InputConnection）弹出。
+    // 收起在 render() 帧末统一比对（对应 X11 的 XUnsetICFocus 时机）。
+    Window::Impl* owner = o;
+    o->ui.impl->ime_pos = [owner](float x, float top, float bottom) {
+        owner->ui.impl->ime_owner = true;   // 组字串照旧由 Ui 自己画
+        auto* s = static_cast<AndroidState*>(owner->native);
+        if (!s) return;
+        // 记下光标盒（布局物理坐标，未含呈现平移）—— render() 帧末用它算平移
+        s->ime_caret_top = top;
+        s->ime_caret_bottom = bottom;
+        // 唤出时机（用户期望）：键盘不在屏上，且（焦点刚进入输入框，或用户
+        // 刚点了一次）才唤出。IME 自身收起后焦点仍在，但没有新点击就不再
+        // 自动弹出 —— 否则手动收起的键盘会被立刻拉回。
+        if (s->ime_inset <= 0 && (s->ime_focus_gained || s->ime_tap_rearm)) {
+            android_ime_show(s, true);
+            s->ime_shown = true;
+            s->ime_tap_rearm = false;
+        } else if (s->ime_inset > 0) {
+            s->ime_tap_rearm = false;   // 键盘已在屏上，点击意图已消费
+        }
+    };
+    o->need_frame = true;
+    android_trace("window created: scale=%.2f cfg(%dx%d)", o->scale, o->client_w, o->client_h);
+}
+
+inline void android_destroy(Window* self) {
+    auto* s = static_cast<AndroidState*>(self->impl->native);
+    if (!s) return;
+    if (s->unregister_refresh)
+        s->unregister_refresh(s->choreographer, android_refresh_changed, s);
+    // JNI 仅持有进程级信号，不持有窗口 fd；在相同互斥锁下停止投递后，
+    // UI 线程可注销 looper 回调并正常释放窗口资源。
+    {   std::lock_guard<std::mutex> lock(detail::android_ime_mutex());
+        android_ime_owner() = nullptr;
+        android_ime_edits().clear();
+        android_ime_keys().clear();
+        android_ime_inset() = 0;
+        android_ime_wake_signal().consume();
+    }
+    if (s->app && s->app->looper) {
+        ALooper_removeFd(s->app->looper, android_ime_wake_signal().read_descriptor());
+        ALooper_removeFd(s->app->looper, self->impl->wake_signal.read_descriptor());
+    }
+    if (s->app && !android_ime_class_name().empty()) android_ime_call(s->app, "detach");
+    if (s->app && s->app->userData == s) s->app->userData = nullptr;
+    delete s;
+    self->impl->native = nullptr;
+}
+
+} // namespace detail
+
+bool Window::poll() {
+    Window::Impl* o = impl;
+    detail::AndroidState* s = static_cast<detail::AndroidState*>(o->native);
+    if (!s || !o->running) return false;
+    detail::android_pump(s->app, 0);
+    if (!o->running) return false;
+    // 内容变化的判定只认**源头标记**（content_render_next）：输入/命令回调、
+    // IME 文字与按键、后台 wake 置位。不推断 need_frame 的来历 —— 那无法
+    // 区分"触摸置位"和"动画自排"，一旦误判，触摸帧就会走平移路径拷贝旧帧
+    // （触控失灵）。
+    bool content = s->content_render_next;
+    if (o->wake_signal.consume()) { content = true; s->content_render_next = true; }
+    if (detail::android_ime_wake_signal().consume()) {
+        content = true;
+        s->content_render_next = true;
+    }
+    // IME 桥投递的文字与按键（来自 Java 的 InputConnection 线程）并进本帧。
+    // 文字/按键是**内容变化**：必须置 content_render_next 走全量重绘，
+    // 否则快速路径拷贝旧帧，打字会"看不见"。
+    {   std::lock_guard<std::mutex> lock(detail::android_ime_mutex());
+        if (!detail::android_ime_edits().empty()) {
+            auto& events = detail::android_ime_edits();
+            s->ime_edits.insert(s->ime_edits.end(),
+                std::make_move_iterator(events.begin()), std::make_move_iterator(events.end()));
+            events.clear();
+            s->content_render_next = true;
+        }
+        for (int32_t code : detail::android_ime_keys()) {
+            const int key = detail::android_map_keycode(code);
+            if (key > 0 && key < KEY_COUNT) {
+                s->key_pressed[key] = true;
+                s->content_render_next = true;
+            }
+        }
+        detail::android_ime_keys().clear();
+        const int inset = int(std::lround(float(detail::android_ime_inset()) * s->render_scale));
+        if (inset != s->ime_inset_target) {
+            s->ime_inset_target = inset;
+            s->inset_pending = true;   // 目标变化：平移动画帧，无需全量重绘
+        }
+    }
+    if (s->content_render_next) content = true;
+    // 键盘高度收敛的自排帧：排帧但不算内容（走平移快速路径）
+    if (s->ime_anim_pending) o->need_frame = true;
+    if (content || s->inset_pending) o->need_frame = true;
+    return o->running;
+}
+
+void Window::render() {
+    Window::Impl* o = impl;
+    detail::AndroidState* s = static_cast<detail::AndroidState*>(o->native);
+    if (!s) return;
+    // surface 收回 / 后台暂停期间不出帧（need_frame 保持，回来后立即重画）
+    if (!s->surface || s->paused) return;
+    if (o->ui.impl->frame_open) { o->need_frame = true; return; }
+
+    auto profile_now = []() -> uint64_t {
+        timespec value{}; clock_gettime(CLOCK_MONOTONIC,&value);
+        return uint64_t(value.tv_sec)*1000000u + uint64_t(value.tv_nsec/1000);
+    };
+    const uint64_t profile_start = s->profile ? profile_now() : 0;
+    uint64_t profile_lock = 0, profile_ui = 0, profile_copy = 0;
+    bool profile_content = false;
+    if (s->profile) {
+        auto* p = o->ui.impl;
+        p->pf_image_us = p->pf_blur_us = p->pf_fill_us = p->pf_text_us = p->pf_shadow_us = 0;
+    }
+
+    float dt = o->frame_delta();
+    if (dt > 0.25f) { o->ui.impl->caret_blink += dt - 0.25f; dt = 0.25f; }
+    const bool inset_frame = s->inset_pending || s->ime_anim_pending;
+
+    // 键盘高度向目标值做指数收敛（~300ms，与键盘动画同速）。Java 侧 insets
+    // 只给目标，中间帧由这里自排：动画永远收敛到目标，不会残留半截状态；
+    // 期间自行排帧（need_frame），动画结束自然回到空闲 0% CPU。
+    detail::android_advance_inset(s, dt);
+
+    // 先记录命令，知道更新范围后再锁定。需要即时光栅化时提前锁全幅。
+    bool locked = false;
+    ANativeWindow_Buffer buffer{};
+    auto acquire = [&](ARect* dirty) {
+        if (locked) return true;
+        const uint64_t lock_started = s->profile ? profile_now() : 0;
+        if (ANativeWindow_lock(s->surface, &buffer, dirty) != 0) {
+            s->release_frame();
+            s->content_render_next = o->need_frame = true;
+            return false;
+        }
+        locked = true;
+        if (s->profile) profile_lock = profile_now() - lock_started;
+        o->canvas.px = static_cast<uint8_t*>(buffer.bits);
+        o->canvas.w = buffer.width;
+        o->canvas.h = buffer.height;
+        o->canvas.stride = buffer.stride * 4;
+        if (!buffer.bits || buffer.width != o->client_w || buffer.height != o->client_h) {
+            // 尺寸在回调期间改变，不向新表面重放旧尺寸的命令。
+            o->client_w = buffer.width;
+            o->client_h = buffer.height;
+            s->release_frame();
+            s->content_render_next = o->need_frame = true;
+            return false;
+        }
+        return true;
+    };
+    detail::ScopeExit present([&] {
+        o->canvas.px = nullptr;
+        if (!locked) return;
+        const uint64_t post_started = s->profile ? profile_now() : 0;
+        if (ANativeWindow_unlockAndPost(s->surface) != 0) {
+            s->release_frame();
+            s->content_render_next = o->need_frame = true;
+        }
+        if (s->profile) {
+            const uint64_t ended = profile_now();
+            const auto* p = o->ui.impl;
+            __android_log_print(ANDROID_LOG_INFO,"aino-perf",
+                "frame=%llu size=%dx%d full=%d total_us=%llu lock_us=%llu ui_us=%llu copy_us=%llu post_us=%llu image_us=%llu blur_us=%llu fill_us=%llu text_us=%llu shadow_us=%llu need=%d repaint=%d anim=%d timer=%d inset=%d/%d inset_anim=%d",
+                (unsigned long long)++s->profile_frame,o->canvas.w,o->canvas.h,int(profile_content),
+                (unsigned long long)(ended-profile_start),(unsigned long long)profile_lock,
+                (unsigned long long)profile_ui,(unsigned long long)profile_copy,(unsigned long long)(ended-post_started),
+                (unsigned long long)p->pf_image_us,(unsigned long long)p->pf_blur_us,
+                (unsigned long long)p->pf_fill_us,(unsigned long long)p->pf_text_us,(unsigned long long)p->pf_shadow_us,
+                int(o->need_frame),int(o->self_repaint),int(o->ui.animating()),p->repaint_timeout_ms(),
+                s->ime_inset,s->ime_inset_target,int(s->ime_anim_pending));
+        }
+    });
+
+    // 键盘平移需要完整原图。普通帧可延迟锁定，内容完全不变时省去提交。
+    const bool deferred = !inset_frame && o->render_fn;
+    if (!deferred && !acquire(nullptr)) return;
+    if (!deferred) {
+        s->paint.valid = false;
+        s->scroll_rows.release();
+    }
+    const bool content_render = !inset_frame || s->content_render_next || o->self_repaint
+        || o->ui.animating() || o->ui.impl->repaint_timeout_ms() == 0
+        || s->frame_width != o->canvas.w
+        || s->frame_content.size() != size_t(o->canvas.h) * size_t(o->canvas.stride);
+    s->content_render_next = false;
+    profile_content = content_render;
+    s->inset_pending = false;
+
+    detail::PaintDamage damage{};
+    bool recorded = false;
+    std::vector<uint8_t> scratch;
+    if (content_render) {
+        detail::android_feed_input(s);
+        // Release still participates in click hit-testing. One subsequent content
+        // frame clears touch hover even for passive, non-animated hover visuals.
+        const bool clear_touch_hover = o->ui.impl->input.released[0] && !o->ui.impl->input.down[0];
+        o->need_frame = false;
+        detail::ScopeExit frame_cleanup([o] {
+            if (o->ui.impl->frame_open) { o->ui.impl->abort_frame(); o->need_frame = true; }
+        });
+        Ui& ui = o->ui;
+        detail::PaintFrame paint(o, s->paint, [&](bool clear) {
+            if (!acquire(nullptr)) {
+                // 即时操作已在用户回调中。用临时画布完成本次输入，下一帧重画。
+                const int w = s->paint.width, h = s->paint.height;
+                scratch.resize(size_t(w) * h * 4);
+                o->canvas.px = scratch.data();
+                o->canvas.w = w; o->canvas.h = h; o->canvas.stride = w * 4;
+            } else if (!clear && s->paint.valid) {
+                s->paint.front.paint(o->canvas, *o->text, 0, s->paint.bounds());
+            }
+            s->scroll_rows.release();
+        });
+        const uint64_t ui_started = s->profile ? profile_now() : 0;
+        ui.begin_frame(float(o->client_w) / o->scale, float(o->client_h) / o->scale, dt, o->scale);
+        if (o->frame_cb_ptr) o->frame_cb_ptr();
+        ui.end_frame();
+        recorded = paint.finish(damage);
+        if (!scratch.empty()) {
+            o->canvas.px = nullptr;
+            s->paint.valid = false;
+            return;
+        }
+        if (clear_touch_hover) {
+            s->content_render_next = true;
+            o->need_frame = true;
+        }
+        if (s->profile) profile_ui = profile_now()-ui_started;
+        // 帧末软键盘对账（只在内容帧做）：本帧 ime_pos 没触发 = 输入框失焦
+        // → 收键盘。快速动画帧不绘制 UI、ime_owner 恒为 false，若在这里
+        // 对账会把刚弹出的键盘立刻收掉（弹收打架，实测就是这样）。
+        if (!ui.impl->ime_owner && s->ime_shown) {
+            android_ime_show(s, false);
+            s->ime_shown = false;
+            s->ime_caret_bottom = 0.0f;
+        }
+        s->ime_focus_gained = ui.impl->ime_owner && !s->ime_prev_owner;
+        s->ime_prev_owner = ui.impl->ime_owner;
+    } else {
+        o->need_frame = false;
+    }
+
+    // 呈现平移：聚焦输入框被键盘沿挡住时整幅内容上移露出光标盒；失焦收键盘
+    // 时随动画退回。触摸坐标在 feed_input 里同步 +ime_pan。
+    const int keyboard_top = o->client_h - s->ime_inset;
+    int pan = 0;
+    if (o->ui.impl->ime_owner && s->ime_caret_bottom > 0.0f) {
+        const int margin = int(16.0f * o->scale);
+        // 平移的**目的**是露出被键盘沿挡住的光标盒：只有真正越过键盘沿
+        // 才平移（margin 只进平移量、不进触发条件 —— 底边在键盘沿上方的
+        // 输入框一个像素都不动）。平移后底边留在键盘沿上方 margin 处。
+        if (int(s->ime_caret_bottom) > keyboard_top) {
+            pan = int(s->ime_caret_bottom) + margin - keyboard_top;
+            pan = std::min(pan, std::max(0, int(s->ime_caret_top)));   // 不平移过头
+            pan = std::min(pan, s->ime_inset);   // 上移量 ≤ 键盘高度，露出区必被键盘盖住
+        }
+    } else if (!o->ui.impl->ime_owner && s->ime_inset > 0) {
+        pan = std::min(s->ime_pan, s->ime_inset);   // 失焦收键盘：跟随动画退回
+    }
+    pan = std::min(pan, o->client_h);
+    if (recorded) {
+        const uint64_t raster_started = s->profile ? profile_now() : 0;
+        const auto& list = s->paint.front;
+        if (!deferred || locked || pan != s->ime_pan || (pan && damage.dy)) {
+            if (!acquire(nullptr)) return;
+            detail::paint_surface(list, o->canvas, *o->text, damage.bounds);
+            s->scroll_rows.release();
+        } else {
+            Rect update = damage.scroll_area;
+            for (int i = 0; i < damage.count; ++i) {
+                const Rect r = damage.regions[i];
+                update = update.empty() ? r : Rect::from_ltrb(std::min(update.x, r.x), std::min(update.y, r.y),
+                    std::max(update.right(), r.right()), std::max(update.bottom(), r.bottom()));
+            }
+            update = update.offset(0, -float(pan)).intersect(damage.bounds);
+            if (update.empty()) return;
+            ARect dirty{int(update.x), int(update.y), int(update.right()), int(update.bottom())};
+            if (!acquire(&dirty)) return;
+            Rect r = Rect::from_ltrb(float(dirty.left), float(dirty.top), float(dirty.right),
+                                     float(dirty.bottom)).intersect(damage.bounds);
+            if (pan) {
+                // 键盘位置稳定时按已平移的屏幕坐标修补，无需移动全帧。
+                s->scroll_rows.release();
+                const int bottom = o->canvas.h - pan;
+                const Rect content = r.offset(0, float(pan)).intersect(damage.bounds);
+                detail::paint_surface(list, o->canvas, *o->text, content, pan);
+                for (int y = std::max(int(r.y), bottom); y < int(r.bottom()); ++y)
+                    o->canvas.fill_row_fast(y, int(r.x), int(r.right()), list.bg);
+            } else {
+                s->scroll_rows.draw(o->canvas, *o->text, list, damage, r, s->touch_scroll);
+            }
+            if (s->profile) profile_ui += profile_now() - raster_started - profile_lock;
+            return;
+        }
+        if (s->profile) profile_ui += profile_now() - raster_started;
+    }
+    if (!content_render) s->paint.valid = false;
+    const size_t bytes = size_t(o->canvas.stride);
+    uint8_t* base = o->canvas.px;
+    s->ime_pan = pan;
+    if (content_render && s->ime_anim_pending) {
+        const uint64_t copy_started = s->profile ? profile_now() : 0;
+        s->frame_content.resize(size_t(o->canvas.h) * bytes);
+        std::memcpy(s->frame_content.data(), base, s->frame_content.size());
+        s->frame_width = o->canvas.w;
+        if (s->profile) profile_copy = profile_now() - copy_started;
+    }
+    // 复用时直接从原图中取平移后的行，避免先复制整帧再原地搬移。
+    const size_t visible_bytes = size_t(o->canvas.h - pan) * bytes;
+    const size_t offset = size_t(pan) * bytes;
+    if (!content_render || pan > 0) {
+        const uint64_t copy_started = s->profile ? profile_now() : 0;
+        if (content_render) std::memmove(base, base + offset, visible_bytes);
+        else std::memcpy(base, s->frame_content.data() + offset, visible_bytes);
+        if (s->profile) profile_copy += profile_now() - copy_started;
+    }
+    if (!s->ime_anim_pending && !s->frame_content.empty()) s->release_frame();
+    if (pan > 0) {
+        // 底部露出的条带清成页面底色（该区域此刻正被键盘盖住，仅为严谨）
+        const auto& bg = o->ui.impl->clear_used ? o->ui.impl->clear_color : o->ui.theme().window_bg;
+        uint8_t row[4] = {};
+        row[detail::CH_R] = bg.r; row[detail::CH_G] = bg.g;
+        row[detail::CH_B] = bg.b; row[detail::CH_A] = 255;
+        for (int y = std::max(0, o->canvas.h - pan); y < o->canvas.h; ++y) {
+            uint8_t* p = base + size_t(y) * bytes;
+            for (int x = 0; x < o->canvas.w; ++x)
+                std::memcpy(p + size_t(x) * 4u, row, 4);
+        }
+    }
+    if (s->ime_anim_pending) o->need_frame = true;
+}
+
+void Window::set_title(const std::string&) {
+    // 标题由系统（任务栏 / 最近任务）管理
+}
+void Window::set_size(int, int) {
+    // 尺寸由系统与用户手势决定
+}
+
+bool Window::try_set_clipboard(const std::string&) {
+    return false;   // v1：剪贴板需要 JNI，见 docs/design/16-android-port.md P3
+}
+std::string Window::clipboard() const {
+    return {};      // request_clipboard 的共享实现会经此交付空串
+}
+
+// -----------------------------------------------------------------------------
+//  入口胶水：把 android_main 的控制流接到这里
+// -----------------------------------------------------------------------------
+// 用法（见 android/mobile_gallery.cpp）：
+//     void demo_main(AndroidApp* app);   // 内部构造 Window 并 run()
+//     AINO_ANDROID_MAIN(demo_main);
+namespace detail {
+// -----------------------------------------------------------------------------
+//  最小 NativeActivity 胶水
+//
+//  NDK 的 native_app_glue（sources/android/native_app_glue）要**编进应用**，
+//  与"只分发 aino.hpp"的约定冲突。这里自带一份最小实现：
+//
+//    - 框架的回调都在**主线程**，而窗口在 ANativeActivity_onCreate 返回之后
+//      才创建 —— 那里同步等窗口会死锁。所以应用跑在自己的线程上（与 glue
+//      同思路，只保留必要的一半）：主线程回调只改状态并 signal，应用线程
+//      醒来后派发命令、跑用户代码。
+//    - 只保留 aino 用到的能力：窗口创建/销毁/尺寸变化、输入队列、配置变化、
+//      前后台、内容矩形；saved-state / 内存回调等不实现。
+//
+//  字段名与 NDK 的 android_app 保持同名同义，便于对照与迁移。
+// -----------------------------------------------------------------------------
+
+// 主线程 → 应用线程的状态交接
+inline void android_signal(AndroidApp* app) {
+    if (!app) return;
+    app->commands.notify();
+}
+
+// 主线程在交接完成前持有系统资源；确认发生在应用线程停止使用旧资源之后。
+inline void android_set_window(ANativeActivity* activity, ANativeWindow* window) {
+    auto* app = static_cast<AndroidApp*>(activity->instance);
+    if (!app) return;
+    pthread_mutex_lock(&app->mutex);
+    const uint64_t sequence = ++app->window_sequence;
+    app->pending_window = window;
+    app->window_pending = true;
+    android_signal(app);
+    while (app->thread_started && !app->thread_exited && app->window_applied < sequence)
+        pthread_cond_wait(&app->cond, &app->mutex);
+    pthread_mutex_unlock(&app->mutex);
+}
+
+inline void android_glue_window_created(ANativeActivity* activity, ANativeWindow* window) {
+    android_set_window(activity, window);
+}
+
+inline void android_glue_window_destroyed(ANativeActivity* activity, ANativeWindow* window) {
+    android_set_window(activity, nullptr);
+}
+
+inline void android_glue_window_resized(ANativeActivity* activity, ANativeWindow* window) {
+    auto* app = static_cast<AndroidApp*>(activity->instance);
+    if (!app) return;
+    pthread_mutex_lock(&app->mutex);
+    app->pending_window = window;
+    app->window_pending = true;
+    pthread_mutex_unlock(&app->mutex);
+    android_signal(app);
+}
+
+inline void android_glue_content_rect(ANativeActivity* activity, const ARect* rect) {
+    auto* app = static_cast<AndroidApp*>(activity->instance);
+    if (!app) return;
+    pthread_mutex_lock(&app->mutex);
+    app->pending_rect = *rect;
+    app->rect_pending = true;
+    pthread_mutex_unlock(&app->mutex);
+    android_signal(app);
+}
+
+inline void android_glue_config_changed(ANativeActivity* activity) {
+    auto* app = static_cast<AndroidApp*>(activity->instance);
+    if (!app) return;
+    pthread_mutex_lock(&app->mutex);
+    app->config_changed = true;
+    pthread_mutex_unlock(&app->mutex);
+    android_signal(app);
+}
+
+inline void android_set_input(ANativeActivity* activity, AInputQueue* queue) {
+    auto* app = static_cast<AndroidApp*>(activity->instance);
+    if (!app) return;
+    pthread_mutex_lock(&app->mutex);
+    const uint64_t sequence = ++app->input_sequence;
+    app->pending_input = queue;
+    app->input_pending = true;
+    android_signal(app);
+    while (app->thread_started && !app->thread_exited && app->input_applied < sequence)
+        pthread_cond_wait(&app->cond, &app->mutex);
+    pthread_mutex_unlock(&app->mutex);
+}
+
+inline void android_glue_input_created(ANativeActivity* activity, AInputQueue* queue) {
+    android_set_input(activity, queue);
+}
+
+inline void android_glue_input_destroyed(ANativeActivity* activity, AInputQueue* queue) {
+    android_set_input(activity, nullptr);
+}
+
+inline void android_glue_resume(ANativeActivity* activity) {
+    auto* app = static_cast<AndroidApp*>(activity->instance);
+    if (!app) return;
+    pthread_mutex_lock(&app->mutex);
+    app->paused = false;
+    pthread_mutex_unlock(&app->mutex);
+    android_signal(app);
+}
+
+inline void android_glue_pause(ANativeActivity* activity) {
+    auto* app = static_cast<AndroidApp*>(activity->instance);
+    if (!app) return;
+    pthread_mutex_lock(&app->mutex);
+    app->paused = true;
+    pthread_mutex_unlock(&app->mutex);
+    android_signal(app);
+}
+
+inline void android_glue_start(ANativeActivity* activity) {
+    android_signal(static_cast<AndroidApp*>(activity->instance));
+}
+inline void android_glue_stop(ANativeActivity* activity) {
+    android_signal(static_cast<AndroidApp*>(activity->instance));
+}
+
+inline void android_glue_destroy(ANativeActivity* activity) {
+    auto* app = static_cast<AndroidApp*>(activity->instance);
+    if (!app) return;
+    app->destroyRequested = true;
+    android_signal(app);
+    if (app->thread_started) pthread_join(app->thread, nullptr);
+    if (app->config) AConfiguration_delete(app->config);
+    activity->instance = nullptr;
+    delete app;
+}
+
+inline void android_glue_focus(ANativeActivity* activity, int focused) {
+    auto* app = static_cast<AndroidApp*>(activity->instance);
+    if (!app) return;
+    pthread_mutex_lock(&app->mutex);
+    app->focused = focused != 0;
+    pthread_mutex_unlock(&app->mutex);
+    android_signal(app);
+}
+
+inline void android_glue_low_memory(ANativeActivity* activity) {
+    auto* app = static_cast<AndroidApp*>(activity->instance);
+    if (!app) return;
+    pthread_mutex_lock(&app->mutex);
+    app->low_memory = true;
+    pthread_mutex_unlock(&app->mutex);
+    android_signal(app);
+}
+
+inline void android_glue_redraw(ANativeActivity* activity, ANativeWindow* window) {
+    auto* app = static_cast<AndroidApp*>(activity->instance);
+    if (!app) return;
+    pthread_mutex_lock(&app->mutex);
+    app->redrawNeeded = true;
+    pthread_mutex_unlock(&app->mutex);
+    android_signal(app);
+}
+
+// 把主线程交接过来的状态翻译成 aino 命令（应用线程调用）
+inline bool android_dispatch_pending(AndroidApp* app) {
+    app->commands.consume();
+    bool have_window = false, have_input = false, have_rect = false;
+    bool config_changed = false, low_memory = false, paused = false, focused = false;
+    bool redraw = false;
+    uint64_t window_sequence = 0, input_sequence = 0;
+    ANativeWindow* window = nullptr;
+    AInputQueue* input = nullptr;
+    ARect rect{};
+    pthread_mutex_lock(&app->mutex);
+    have_window = app->window_pending;
+    have_input = app->input_pending;
+    have_rect = app->rect_pending;
+    config_changed = app->config_changed;
+    low_memory = app->low_memory;
+    paused = app->paused;
+    focused = app->focused;
+    redraw = app->redrawNeeded;
+    window_sequence = app->window_sequence;
+    input_sequence = app->input_sequence;
+    window = app->pending_window;
+    input = app->pending_input;
+    rect = app->pending_rect;
+    app->window_pending = app->input_pending = app->rect_pending = false;
+    app->config_changed = app->low_memory = false;
+    app->redrawNeeded = false;
+    pthread_mutex_unlock(&app->mutex);
+    const bool handled = have_window || have_input || have_rect || config_changed || low_memory
+        || redraw || paused != app->activity_paused || focused != app->activity_focused
+        || (app->destroyRequested && !app->destroy_dispatched);
+
+    // 输入队列换绑要在应用线程做
+    if (have_input) {
+        if (app->inputQueue) AInputQueue_detachLooper(app->inputQueue);
+        app->inputQueue = input;
+        if (input) AInputQueue_attachLooper(input, app->looper, 1, android_input_cb, app);
+        if (app->onAppCmd) app->onAppCmd(app, AINO_APP_CMD_INPUT_CHANGED);
+    }
+    if (have_window) {
+        app->window = window;
+        if (app->onAppCmd)
+            app->onAppCmd(app, window ? AINO_APP_CMD_INIT_WINDOW : AINO_APP_CMD_TERM_WINDOW);
+    }
+    if (have_rect) {
+        app->contentRect = rect;
+        if (app->onAppCmd) app->onAppCmd(app, AINO_APP_CMD_CONTENT_RECT_CHANGED);
+    }
+    if (config_changed) {
+        if (app->config && app->activity && app->activity->assetManager)
+            AConfiguration_fromAssetManager(app->config, app->activity->assetManager);
+        if (app->onAppCmd) app->onAppCmd(app, AINO_APP_CMD_CONFIG_CHANGED);
+    }
+    if (low_memory && app->onAppCmd) app->onAppCmd(app, AINO_APP_CMD_LOW_MEMORY);
+    if (paused != app->activity_paused && app->onAppCmd)
+        app->onAppCmd(app, paused ? AINO_APP_CMD_PAUSE : AINO_APP_CMD_RESUME);
+    app->activity_paused = paused;
+    if (focused != app->activity_focused && app->onAppCmd)
+        app->onAppCmd(app, focused ? AINO_APP_CMD_GAINED_FOCUS : AINO_APP_CMD_LOST_FOCUS);
+    app->activity_focused = focused;
+    if (redraw && app->onAppCmd) app->onAppCmd(app, AINO_APP_CMD_WINDOW_RESIZED);
+    if (app->destroyRequested && !app->destroy_dispatched) {
+        app->destroy_dispatched = true;
+        if (app->onAppCmd) app->onAppCmd(app, AINO_APP_CMD_DESTROY);
+    }
+    // 资源交换、脱离 looper 与后端收尾已经结束，主线程现在可以返回回调。
+    pthread_mutex_lock(&app->mutex);
+    if (have_window) app->window_applied = window_sequence;
+    if (have_input) app->input_applied = input_sequence;
+    pthread_cond_broadcast(&app->cond);
+    pthread_mutex_unlock(&app->mutex);
+    return handled;
+}
+
+// 用户入口（由 AINO_ANDROID_MAIN 宏定义）：C 链接名
+extern "C" void android_main(AndroidApp* app);
+
+// 应用入口：等窗口就绪后调用 body。
+// body 在**应用线程**上执行（aino 的 UI 线程 = 应用线程）。
+inline void android_run(AndroidApp* app, const std::function<void(AndroidApp*)>& body) {
+    while (!app->destroyRequested && !app->window) android_pump(app, -1);
+    if (!app->destroyRequested && app->window) body(app);
+}
+
+// 应用线程：等窗口就绪 → 派发生命周期命令 → 跑用户代码
+inline void* android_thread_entry(void* param) {
+    AndroidApp* app = static_cast<AndroidApp*>(param);
+    android_app_ref() = app;
+    ScopeExit cleanup([app] {
+        if (app->inputQueue) AInputQueue_detachLooper(app->inputQueue);
+        if (app->looper) ALooper_removeFd(app->looper, app->commands.read_descriptor());
+        if (app->jni_attached) app->activity->vm->DetachCurrentThread();
+        android_app_ref() = nullptr;
+        pthread_mutex_lock(&app->mutex);
+        app->thread_exited = true;
+        pthread_cond_broadcast(&app->cond);
+        pthread_mutex_unlock(&app->mutex);
+    });
+    app->looper = ALooper_prepare(ALOOPER_PREPARE_ALLOW_NON_CALLBACKS);
+    if (!app->looper || !app->commands.valid()
+        || ALooper_addFd(app->looper, app->commands.read_descriptor(), ALOOPER_POLL_CALLBACK,
+                         ALOOPER_EVENT_INPUT, android_command_cb, app) <= 0) {
+        android_diag("生命周期信号注册失败：应用无法启动");
+        ANativeActivity_finish(app->activity);
+        return nullptr;
+    }
+    try {
+        android_main(app);
+    } catch (...) {
+        android_diag("应用入口抛出异常，结束 Activity");
+    }
+    // 用户主动关闭 Window 后仍要接收系统资源收回通知；onDestroy 等待 join，
+    // 保证 Activity、配置与 Java VM 引用在线程清理结束前始终有效。
+    if (!app->destroyRequested) ANativeActivity_finish(app->activity);
+    while (!app->destroyRequested) android_pump(app, -1);
+    return nullptr;
+}
+
+// NativeActivity 入口：框架用 dlsym 在应用的 .so 里找
+// "ANativeActivity_onCreate"，找到就回调它 —— 符号必须导出。
+extern "C" JNIEXPORT void JNICALL
+ANativeActivity_onCreate(ANativeActivity* activity, void* savedState, size_t savedStateSize) {
+    (void)savedState;
+    (void)savedStateSize;
+    auto* app = new AndroidApp();
+    activity->instance = app;
+    app->activity = activity;
+    app->config = AConfiguration_new();
+    // 配置必须从 AssetManager 取：AConfiguration_new() 是**空**配置，density
+    // 为 0 → 缩放退回 1.0（UI 变得很小）。NDK glue 也是这么填的。
+    if (app->config && activity->assetManager)
+        AConfiguration_fromAssetManager(app->config, activity->assetManager);
+
+    activity->callbacks->onStart = android_glue_start;
+    activity->callbacks->onResume = android_glue_resume;
+    activity->callbacks->onPause = android_glue_pause;
+    activity->callbacks->onStop = android_glue_stop;
+    activity->callbacks->onDestroy = android_glue_destroy;
+    activity->callbacks->onWindowFocusChanged = android_glue_focus;
+    activity->callbacks->onNativeWindowCreated = android_glue_window_created;
+    activity->callbacks->onNativeWindowDestroyed = android_glue_window_destroyed;
+    activity->callbacks->onNativeWindowResized = android_glue_window_resized;
+    activity->callbacks->onNativeWindowRedrawNeeded = android_glue_redraw;
+    activity->callbacks->onContentRectChanged = android_glue_content_rect;
+    activity->callbacks->onConfigurationChanged = android_glue_config_changed;
+    activity->callbacks->onInputQueueCreated = android_glue_input_created;
+    activity->callbacks->onInputQueueDestroyed = android_glue_input_destroyed;
+    activity->callbacks->onLowMemory = android_glue_low_memory;
+
+    // 应用跑在自己的线程上：主线程必须尽快返回，框架才能继续派发窗口
+    // 创建、输入队列等回调（否则死锁）。
+    app->thread_started = pthread_create(&app->thread, nullptr, android_thread_entry, app) == 0;
+    if (!app->thread_started) {
+        android_diag("pthread_create 失败：应用无法启动");
+        ANativeActivity_finish(activity);
+    }
+}
+
+} // namespace detail
+
+/** @brief 把 `void fn(AndroidApp*)` 挂成 NativeActivity 入口。
+ *  入口符号名固定为 android_main —— NativeActivity 的库名由 manifest 的
+ *  android.app.lib_name 决定，应用把 .so 命名为 main 即可；
+ *  ANativeActivity_onCreate（见上）会调用它。 */
+#define AINO_ANDROID_MAIN(fn) \
+    extern "C" JNIEXPORT void android_main(struct aino::detail::AndroidApp* app) { \
+        aino::detail::android_run(app, fn); \
+    }
+
+#endif // AINO_PLATFORM_ANDROID
 
 void Window::set_frame_callback(std::function<void(Ui&)> frame) {
     auto& windows = detail::scheduled_windows();
@@ -18041,11 +25052,23 @@ void Window::run(const std::function<void(Ui&)>& frame) {
 #ifdef AINO_PLATFORM_WAYLAND
             if (!detail::wayland_can_render(static_cast<detail::WaylandState*>(o->native))) continue;
 #endif
+#ifdef AINO_PLATFORM_ANDROID
+            // surface 被系统收回 / 应用暂停时不能出帧；need_frame 保持到重新挂载。
+            {   auto* state = static_cast<detail::AndroidState*>(o->native);
+                if (!state || !state->surface || state->paused) continue; }
+#endif
             const auto now = Clock::now();
             if ((o->need_frame || o->ui.animating() || o->ui.impl->repaint_timeout_ms() == 0)
                 && now >= o->next_frame_at) {
-                const auto budget = (o->move_only && !o->ui.impl->active)
-                    ? std::max(o->anim_budget_ms, o->move_budget_ms) : o->anim_budget_ms;
+                const auto budget_us = (o->move_only && !o->ui.impl->active)
+                                           ? std::max(o->anim_budget_us, o->move_budget_us)
+                                           : o->anim_budget_us;
+#ifdef AINO_PLATFORM_ANDROID
+                // Android 的键盘平移复用判断仍需知道上帧是否有控件申请续帧。
+                auto* android_state = static_cast<detail::AndroidState*>(o->native);
+                if (o->self_repaint || o->ui.animating() || o->ui.impl->repaint_timeout_ms() == 0)
+                    android_state->content_render_next = true;
+#endif
                 o->self_repaint = false;
                 window->render();
 #ifdef AINO_PLATFORM_WINDOWS
@@ -18053,13 +25076,22 @@ void Window::run(const std::function<void(Ui&)>& frame) {
                     std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - now).count()));
 #endif
                 o->move_only = false;
-                o->next_frame_at = now + std::chrono::milliseconds(budget);
+                const auto period = std::chrono::microseconds(budget_us);
+                // Keep the phase across small wakeup delays rather than adding the
+                // delay to every frame. After idle/overrun start a fresh deadline.
+                const auto next = o->next_frame_at + period;
+                const auto finished = Clock::now();
+                o->next_frame_at =
+                    next > finished && next <= now + period ? next : std::max(now + period, finished);
             }
         }
         if (!impl->running) break;
         notify_closed();
         if (snapshot != windows) continue;
         int timeout = -1;
+#ifdef AINO_PLATFORM_WINDOWS
+        int64_t precise_timeout_us = -1;
+#endif
         auto limit = [&](int delay) { if (delay >= 0 && (timeout < 0 || delay < timeout)) timeout = delay; };
         for (Window* window : windows) {
             auto* o = window->impl;
@@ -18076,11 +25108,25 @@ void Window::run(const std::function<void(Ui&)>& frame) {
 #ifdef AINO_PLATFORM_WAYLAND
             if (!detail::wayland_can_render(static_cast<detail::WaylandState*>(o->native))) continue;
 #endif
+#ifdef AINO_PLATFORM_ANDROID
+            {   auto* state = static_cast<detail::AndroidState*>(o->native);
+                if (!state || !state->surface || state->paused) continue; }
+#endif
             const int until_frame = int(std::max<int64_t>(0,
                 std::chrono::ceil<std::chrono::milliseconds>(o->next_frame_at - Clock::now()).count()));
             const int timer = o->ui.impl->repaint_timeout_ms();
             if (o->need_frame || o->ui.animating()) limit(until_frame);
             else if (timer >= 0) limit(std::max(timer, until_frame));
+#ifdef AINO_PLATFORM_WINDOWS
+            if (o->need_frame || o->ui.animating() || timer >= 0) {
+                int64_t remaining = std::max<int64_t>(
+                    0, std::chrono::ceil<std::chrono::microseconds>(o->next_frame_at - Clock::now()).count());
+                if (!o->need_frame && !o->ui.animating())
+                    remaining = std::max(remaining, int64_t(timer) * 1000);
+                if (precise_timeout_us < 0 || remaining < precise_timeout_us)
+                    precise_timeout_us = remaining;
+            }
+#endif
         }
 #ifdef AINO_PLATFORM_WINDOWS
         // MsgWait 的句柄上限为 MAXIMUM_WAIT_OBJECTS - 1；每组之外的窗口用一个有界等待兜底。
@@ -18090,7 +25136,9 @@ void Window::run(const std::function<void(Ui&)>& frame) {
             if (event && handles.size() < MAXIMUM_WAIT_OBJECTS - 2) handles.push_back(event);
             else limit(16);
         }
-        HANDLE timer = detail::win_timer().arm_ms(timeout);
+        if (timeout >= 0 && (precise_timeout_us < 0 || int64_t(timeout) * 1000 < precise_timeout_us))
+            precise_timeout_us = int64_t(timeout) * 1000;
+        HANDLE timer = detail::win_timer().arm_us(precise_timeout_us);
         if (timer) handles.push_back(timer);
         MsgWaitForMultipleObjectsEx(DWORD(handles.size()), handles.data(),
             timer || timeout < 0 ? INFINITE : DWORD(timeout), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
@@ -18109,15 +25157,15 @@ void Window::run(const std::function<void(Ui&)>& frame) {
         ::poll(descriptors.data(), descriptors.size(), timeout);
 #elif defined(AINO_PLATFORM_MACOS)
         CFRunLoopRunInMode(kCFRunLoopDefaultMode, timeout < 0 ? 1e9 : double(timeout) / 1000.0, true);
+#elif defined(AINO_PLATFORM_ANDROID)
+        // 在 glue 的 ALooper 上带超时阻塞：cmd / input / wake pipe 三个源任意就绪
+        // 都会返回。事件本体由下一轮 poll() 处理，这里只负责"醒来"。
+        detail::android_pump(static_cast<detail::AndroidState*>(impl->native)->app, timeout);
 #endif
     }
 }
 
 namespace detail {
-struct SystemIconMask {
-    int width = 0, height = 0;
-    std::vector<uint8_t> alpha;
-};
 
 #if defined(AINO_PLATFORM_UNIX)
 // 只使用 GdkPixbuf 的图像加载，不初始化 GTK 或创建额外窗口。
@@ -18437,52 +25485,76 @@ inline SystemIconMask load_system_icon(SystemIcon icon, int size) {
     SystemIconMask mask;
 #if defined(AINO_PLATFORM_WINDOWS)
     // 来自系统 Segoe Fluent Icons 字符表；Win10 回退到系统 Segoe MDL2 Assets。
-    static const wchar_t codes[] = {
-        0xE7C9, 0xE8D2, 0xEC12, 0xE9E9, 0xE8F9, 0xE700, 0xE787, 0xE790,
-        0xEA8F, 0xE8A9, 0xE9D9, 0xE895, 0xE7C3, 0xE99C, 0xE8FD, 0xE8C8,
-        0xE734, 0xE712, 0xE898, 0xE896, 0xE70F, 0xE74D, 0xE76B, 0xE76C,
-        0xE708, 0xE706, 0xE7F4, 0xE711, 0xE890, 0xE710, 0xE8B7, 0xE721,
-        0xE70D, 0xE70E, 0xE73E, 0xE738, 0xE713, 0xE701, 0xEB9F, 0xE946, 0xE7BA, 0xE716,
-        0xE768, 0xE769, 0xE892, 0xE893, 0xE8B1, 0xE8ED, 0xE8EE, 0xE916
-    };
+    static const wchar_t codes[] = {0xE7C9, 0xE8D2, 0xEC12, 0xE9E9, 0xE8F9, 0xE700, 0xE787, 0xE790, 0xEA8F,
+                                    0xE8A9, 0xE9D9, 0xE895, 0xE7C3, 0xE8A0, 0xE8FD, 0xE8C8, 0xE734, 0xE712,
+                                    0xE898, 0xE896, 0xE70F, 0xE74D, 0xE76B, 0xE76C, 0xE708, 0xE706, 0xE7F4,
+                                    0xE711, 0xE890, 0xE710, 0xE8B7, 0xE721, 0xE70D, 0xE70E, 0xE73E, 0xE738,
+                                    0xE713, 0xE701, 0xEB9F, 0xE946, 0xE7BA, 0xE716, 0xE768, 0xE769, 0xE892,
+                                    0xE893, 0xE8B1, 0xE8ED, 0xE8EE, 0xE916};
     static_assert(sizeof(codes) / sizeof(codes[0]) == size_t(SystemIcon::Count));
     const size_t index = size_t(icon);
     if (index >= sizeof(codes) / sizeof(codes[0])) return mask;
-    static const wchar_t* family = font_face_installed(L"Segoe Fluent Icons")
-        ? L"Segoe Fluent Icons" : L"Segoe MDL2 Assets";
+    // Register an installed icon file privately if its family is not exposed by
+    // the font mapper. Registration lives for the process and never edits the OS.
+    static const bool registered = [] {
+        const wchar_t* families[] = {L"Segoe Fluent Icons", L"Segoe MDL2 Assets"};
+        const char* files[] = {"SegoeIcons.ttf", "segmdl2.ttf"};
+        for (int i = 0; i < 2; ++i) {
+            if (font_face_installed(families[i]))
+                continue;
+            const std::string path = resolve_font_path(files[i]);
+            const auto wide = to_wide(path);
+            AddFontResourceExW(wide.c_str(), FR_PRIVATE, nullptr);
+        }
+        return true;
+    }();
+    (void)registered;
     HDC dc = CreateCompatibleDC(nullptr);
     if (!dc) return mask;
-    HFONT font = CreateFontW(-size, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                            OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
-                            DEFAULT_PITCH, family);
-    if (!font) { DeleteDC(dc); return mask; }
-    const auto previous = SelectObject(dc, font);
-    WORD glyph_index = 0xffff;
-    GetGlyphIndicesW(dc, &codes[index], 1, &glyph_index, GGI_MARK_NONEXISTING_GLYPHS);
-    if (glyph_index != 0xffff) {
-        MAT2 identity{};
-        identity.eM11.value = identity.eM22.value = 1;
-        GLYPHMETRICS metrics{};
-        const DWORD bytes = GetGlyphOutlineW(dc, codes[index], GGO_GRAY8_BITMAP, &metrics, 0, nullptr,
-                                             &identity);
-        if (bytes != GDI_ERROR && bytes > 0) {
-            std::vector<uint8_t> bitmap(bytes);
-            if (GetGlyphOutlineW(dc, codes[index], GGO_GRAY8_BITMAP, &metrics, bytes, bitmap.data(),
-                                 &identity) != GDI_ERROR) {
-                mask.width = int(metrics.gmBlackBoxX);
-                mask.height = int(metrics.gmBlackBoxY);
-                mask.alpha.resize(size_t(mask.width) * mask.height);
-                const size_t stride = (size_t(mask.width) + 3) & ~size_t(3);
-                for (int y = 0; y < mask.height; ++y)
-                    for (int x = 0; x < mask.width; ++x)
-                        mask.alpha[size_t(y) * mask.width + x] = uint8_t(
-                            std::min(255u, unsigned(bitmap[size_t(y) * stride + x]) * 255u / 64u));
+    ScopeExit destroy_dc([&] {
+        DeleteDC(dc);
+    });
+    for (const wchar_t* family : {L"Segoe Fluent Icons", L"Segoe MDL2 Assets"}) {
+        if (!font_face_installed(family))
+            continue;
+        HFONT font =
+            CreateFontW(-size, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                        CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, family);
+        if (!font)
+            continue;
+        const auto previous = SelectObject(dc, font);
+        WORD glyph_index = 0xffff;
+        const DWORD glyphs =
+            GetGlyphIndicesW(dc, &codes[index], 1, &glyph_index, GGI_MARK_NONEXISTING_GLYPHS);
+        if (glyphs != GDI_ERROR && glyph_index != 0xffff && glyph_index != 0) {
+            MAT2 identity{};
+            identity.eM11.value = identity.eM22.value = 1;
+            GLYPHMETRICS metrics{};
+            const DWORD bytes =
+                GetGlyphOutlineW(dc, codes[index], GGO_GRAY8_BITMAP, &metrics, 0, nullptr, &identity);
+            if (bytes != GDI_ERROR && bytes > 0) {
+                std::vector<uint8_t> bitmap(bytes);
+                if (GetGlyphOutlineW(dc, codes[index], GGO_GRAY8_BITMAP, &metrics, bytes, bitmap.data(),
+                                     &identity) != GDI_ERROR) {
+                    mask.width = int(metrics.gmBlackBoxX);
+                    mask.height = int(metrics.gmBlackBoxY);
+                    mask.alpha.resize(size_t(mask.width) * mask.height);
+                    const size_t stride = (size_t(mask.width) + 3) & ~size_t(3);
+                    for (int y = 0; y < mask.height; ++y)
+                        for (int x = 0; x < mask.width; ++x)
+                            mask.alpha[size_t(y) * mask.width + x] = uint8_t(
+                                std::min(255u, unsigned(bitmap[size_t(y) * stride + x]) * 255u / 64u));
+                }
             }
         }
+        SelectObject(dc, previous);
+        DeleteObject(font);
+        if (!mask.alpha.empty() && std::any_of(mask.alpha.begin(), mask.alpha.end(), [](uint8_t a) {
+                return a != 0;
+            }))
+            return mask;
+        mask = {};
     }
-    SelectObject(dc, previous);
-    DeleteObject(font);
-    DeleteDC(dc);
 #elif defined(AINO_PLATFORM_MACOS)
     // AppKit 只在主线程使用；图标取系统 SF Symbols，不捆绑第三方字体或仿绘路径。
     static const char* names[] = {
@@ -18526,6 +25598,223 @@ inline SystemIconMask load_system_icon(SystemIcon icon, int size) {
             CGContextRelease(context);
         } else mask = SystemIconMask{};
     }
+#elif defined(AINO_PLATFORM_ANDROID)
+    // Android 没有 SF Symbols / Segoe Fluent Icons，也没有可靠的符号字体，
+    // 常用符号用平台无关图元在临时画布上自绘成 alpha 掩膜（24 单位设计网格）。
+    // 未实现的条目返回空掩膜 —— Ui::system_icon 画不出就跳过，不占布局。
+    static const int kCount = int(SystemIcon::Count);
+    if (size <= 0 || size > 512 || int(icon) >= kCount) return mask;
+    const int side = size;
+    std::vector<uint8_t> buffer(size_t(side) * size_t(side) * 4u, 0);
+    Canvas cv;
+    cv.px = buffer.data();
+    cv.w = cv.h = side;
+    cv.stride = side * 4;
+    const Color white(255, 255, 255, 255);
+    const float u = float(side) / 24.0f;
+    auto line = [&](float x0, float y0, float x1, float y1, float w = 2.0f) {
+        raster_line(cv, x0 * u, y0 * u, x1 * u, y1 * u, white, w * u);
+    };
+    auto dot = [&](float x, float y, float r) { raster_circle(cv, x * u, y * u, r * u, white); };
+    auto ring = [&](float x, float y, float r, float w = 2.0f) {
+        raster_arc(cv, x * u, y * u, r * u, w * u, white, 0.0f, float(M_PI) * 2.0f, 0.0f);
+    };
+    auto poly = [&](std::initializer_list<Vec2> pts) {
+        std::vector<Vec2> scaled;
+        scaled.reserve(pts.size());
+        for (const Vec2& p : pts) scaled.push_back(Vec2(p.x * u, p.y * u));
+        raster_poly(cv, scaled, white);
+    };
+    switch (icon) {
+        case SystemIcon::ChevronDown: line(6.5f, 9.5f, 12.0f, 15.0f); line(12.0f, 15.0f, 17.5f, 9.5f); break;
+        case SystemIcon::ChevronUp:   line(6.5f, 14.5f, 12.0f, 9.0f);  line(12.0f, 9.0f, 17.5f, 14.5f); break;
+        case SystemIcon::Prev:        line(14.5f, 6.5f, 9.0f, 12.0f);  line(9.0f, 12.0f, 14.5f, 17.5f); break;
+        case SystemIcon::Next:        line(9.5f, 6.5f, 15.0f, 12.0f);  line(15.0f, 12.0f, 9.5f, 17.5f); break;
+        case SystemIcon::Close:       line(7, 7, 17, 17); line(17, 7, 7, 17); break;
+        case SystemIcon::Plus:        line(12, 6, 12, 18); line(6, 12, 18, 12); break;
+        case SystemIcon::Minus:       line(6, 12, 18, 12); break;
+        case SystemIcon::Check:       line(6, 12.5f, 10.5f, 17.0f); line(10.5f, 17.0f, 18.0f, 8.0f); break;
+        case SystemIcon::More:        dot(5.5f, 12, 1.6f); dot(12, 12, 1.6f); dot(18.5f, 12, 1.6f); break;
+        case SystemIcon::Search:      ring(11, 11, 6.0f); line(15.4f, 15.4f, 19.5f, 19.5f, 2.4f); break;
+        case SystemIcon::Eye:         // 眼睛：上下睑两段弧拼出杏仁形 + 瞳孔
+            raster_arc(cv, 12 * u, 15.0f * u, 8.0f * u, 1.8f * u, white,
+                       -float(M_PI) * 0.88f, float(M_PI) * 0.76f, 0.0f);
+            raster_arc(cv, 12 * u, 9.0f * u, 8.0f * u, 1.8f * u, white,
+                       float(M_PI) * 0.12f, float(M_PI) * 0.76f, 0.0f);
+            dot(12, 12, 2.6f);
+            break;
+        case SystemIcon::Moon:
+            raster_crescent(cv, 12 * u, 12 * u, 7.5f * u, 16.5f * u, 9.5f * u, 6.5f * u, white);
+            break;
+        case SystemIcon::Sun:
+            ring(12, 12, 4.2f);
+            for (int i = 0; i < 8; ++i) {
+                const float a = float(i) * float(M_PI) / 4.0f;
+                const float c = std::cos(a), s = std::sin(a);
+                line(12 + 6.4f * c, 12 + 6.4f * s, 12 + 9.0f * c, 12 + 9.0f * s, 1.8f);
+            }
+            break;
+        case SystemIcon::Play:        poly({Vec2(9, 6.5f), Vec2(18.5f, 12), Vec2(9, 17.5f)}); break;
+        case SystemIcon::Pause:
+            raster_rrect(cv, Rect(7.5f * u, 7 * u, 3.0f * u, 10.0f * u), white, 1.0f * u);
+            raster_rrect(cv, Rect(13.5f * u, 7 * u, 3.0f * u, 10.0f * u), white, 1.0f * u);
+            break;
+        case SystemIcon::PreviousTrack:
+            poly({Vec2(16.5f, 6.5f), Vec2(8.0f, 12), Vec2(16.5f, 17.5f)});
+            raster_rrect(cv, Rect(5.5f * u, 6.5f * u, 2.0f * u, 11.0f * u), white, 0.8f * u);
+            break;
+        case SystemIcon::NextTrack:
+            poly({Vec2(7.5f, 6.5f), Vec2(16.0f, 12), Vec2(7.5f, 17.5f)});
+            raster_rrect(cv, Rect(16.5f * u, 6.5f * u, 2.0f * u, 11.0f * u), white, 0.8f * u);
+            break;
+        case SystemIcon::List:
+            for (int i = 0; i < 3; ++i) {
+                dot(5.5f, 7.5f + 4.5f * i, 1.4f);
+                line(9.5f, 7.5f + 4.5f * i, 19.0f, 7.5f + 4.5f * i, 1.8f);
+            }
+            break;
+        case SystemIcon::Info:
+            ring(12, 12, 8.0f);
+            raster_rrect(cv, Rect(11.0f * u, 11.0f * u, 2.0f * u, 6.0f * u), white, 1.0f * u);
+            dot(12, 8.0f, 1.2f);
+            break;
+        case SystemIcon::Upload:    // 托盘 + 向上箭头（描边风格，与 chevron 一致）
+            line(7.5f, 9.8f, 12.0f, 5.0f);
+            line(12.0f, 5.0f, 16.5f, 9.8f);
+            line(12, 5.2f, 12, 16.4f);
+            line(5.5f, 19.0f, 18.5f, 19.0f, 2.0f);
+            break;
+        case SystemIcon::Download:  // 托盘 + 向下箭头
+            line(7.5f, 10.2f, 12.0f, 15.0f);
+            line(12.0f, 15.0f, 16.5f, 10.2f);
+            line(12, 5.0f, 12, 15.0f);
+            line(5.5f, 19.0f, 18.5f, 19.0f, 2.0f);
+            break;
+        case SystemIcon::Network:   // Wi-Fi：圆点在收拢点，三层弧向上展开
+            raster_arc(cv, 12 * u, 16.5f * u, 3.2f * u, 1.9f * u, white,
+                       -float(M_PI) * 0.76f, float(M_PI) * 0.52f, 0.0f);
+            raster_arc(cv, 12 * u, 16.5f * u, 6.6f * u, 1.9f * u, white,
+                       -float(M_PI) * 0.76f, float(M_PI) * 0.52f, 0.0f);
+            raster_arc(cv, 12 * u, 16.5f * u, 10.0f * u, 1.9f * u, white,
+                       -float(M_PI) * 0.76f, float(M_PI) * 0.52f, 0.0f);
+            dot(12, 16.5f, 1.7f);
+            break;
+        case SystemIcon::Bell:      // 铃铛：穹顶弧 + 裙边 + 底缘 + 铃舌
+            raster_arc(cv, 12 * u, 14.0f * u, 6.0f * u, 2.0f * u, white, float(M_PI), float(M_PI), 0.0f);
+            line(6.0f, 14.0f, 6.0f, 16.2f);
+            line(18.0f, 14.0f, 18.0f, 16.2f);
+            line(5.2f, 16.6f, 18.8f, 16.6f);
+            dot(12, 19.2f, 1.5f);
+            break;
+        case SystemIcon::Timer:     // 秒表：表盘 + 指针 + 顶部按钮柄
+            ring(12, 13.6f, 6.2f);
+            line(12, 13.6f, 12, 9.8f);
+            line(12, 13.6f, 14.8f, 13.6f);
+            line(12, 4.6f, 12, 6.6f, 1.8f);
+            line(9.8f, 4.6f, 14.2f, 4.6f, 1.8f);
+            break;
+        case SystemIcon::Settings:  // 齿轮：厚圆环 + 八齿
+            ring(12, 12, 4.0f, 2.6f);
+            for (int i = 0; i < 8; ++i) {
+                const float a = float(i) * float(M_PI) / 4.0f;
+                const float c = std::cos(a), s = std::sin(a);
+                line(12 + 4.9f * c, 12 + 4.9f * s, 12 + 7.6f * c, 12 + 7.6f * s, 2.8f);
+            }
+            break;
+        case SystemIcon::Calendar:
+            raster_rrect_stroke(cv, Rect(4.5f * u, 6 * u, 15 * u, 13.5f * u), white, 2.0f * u, 1.6f * u);
+            line(4.5f, 10.2f, 19.5f, 10.2f, 1.6f);
+            line(8.2f, 4.2f, 8.2f, 7.4f, 1.8f);
+            line(15.8f, 4.2f, 15.8f, 7.4f, 1.8f);
+            break;
+        case SystemIcon::Edit: {    // 铅笔：连续四边形笔杆 + 三角笔尖（共享边无接缝）
+            poly({Vec2(16.9f, 2.1f), Vec2(19.7f, 4.9f), Vec2(8.9f, 15.6f), Vec2(6.2f, 12.8f)});
+            poly({Vec2(6.2f, 12.8f), Vec2(8.9f, 15.6f), Vec2(4.4f, 17.6f)});
+            break;
+        }
+        case SystemIcon::Text:      // "A" 字形
+            line(12, 5.5f, 6.5f, 18.5f, 2.0f);
+            line(12, 5.5f, 17.5f, 18.5f, 2.0f);
+            line(8.4f, 14.0f, 15.6f, 14.0f, 2.0f);
+            break;
+        case SystemIcon::People:    // 人形：头 + 肩弧
+            ring(12, 9.0f, 3.0f);
+            raster_arc(cv, 12 * u, 19.5f * u, 6.0f * u, 2.0f * u, white, float(M_PI) * 1.05f, float(M_PI) * 0.9f, 0.0f);
+            break;
+        case SystemIcon::Image:
+            raster_rrect_stroke(cv, Rect(4.5f * u, 5.5f * u, 15 * u, 13 * u), white, 1.5f * u, 1.6f * u);
+            dot(9.0f, 9.5f, 1.5f);
+            poly({Vec2(6.0f, 16.5f), Vec2(11.0f, 11.5f), Vec2(14.0f, 14.5f), Vec2(16.5f, 12.0f), Vec2(18.5f, 16.5f)});
+            break;
+        case SystemIcon::Card:
+            raster_rrect_stroke(cv, Rect(4.5f * u, 5.5f * u, 15 * u, 13 * u), white, 1.5f * u, 1.6f * u);
+            line(7.0f, 10.0f, 17.0f, 10.0f, 1.6f);
+            line(7.0f, 13.5f, 14.0f, 13.5f, 1.6f);
+            break;
+        case SystemIcon::Toggle:
+            raster_rrect_stroke(cv, Rect(4.5f * u, 7.5f * u, 15 * u, 9 * u), white, 4.5f * u, 1.8f * u);
+            dot(15.5f, 12, 2.2f);
+            break;
+        case SystemIcon::Copy:
+            raster_rrect_stroke(cv, Rect(8.5f * u, 8.5f * u, 11 * u, 11 * u), white, 2.0f * u, 1.6f * u);
+            line(6.5f, 6.5f, 15.5f, 6.5f, 1.6f);
+            line(6.5f, 6.5f, 6.5f, 15.5f, 1.6f);
+            break;
+        case SystemIcon::Folder:    // 文件夹：顶部标签 + 简洁折线外框
+            line(4.5f, 6.5f, 9.6f, 6.5f, 1.8f);
+            line(9.6f, 6.5f, 11.4f, 8.6f, 1.8f);
+            line(11.4f, 8.6f, 19.5f, 8.6f, 1.8f);
+            line(19.5f, 8.6f, 19.5f, 17.8f, 1.8f);
+            line(19.5f, 17.8f, 4.5f, 17.8f, 1.8f);
+            line(4.5f, 17.8f, 4.5f, 6.5f, 1.8f);
+            break;
+        case SystemIcon::Star: {    // 五角星描边（与 Windows 0xE734 / SF Symbols star 视觉一致）
+            float vx[10], vy[10];
+            for (int i = 0; i < 10; ++i) {
+                const float a = -float(M_PI) * 0.5f + float(i) * float(M_PI) / 5.0f;
+                const float r = (i & 1) ? 3.5f : 8.1f;
+                vx[i] = 12.0f + r * std::cos(a);
+                vy[i] = 12.3f + r * std::sin(a);
+            }
+            for (int i = 0; i < 10; ++i) line(vx[i], vy[i], vx[(i + 1) % 10], vy[(i + 1) % 10], 1.7f);
+            break;
+        }
+        case SystemIcon::Chart:     // 柱状榜单：三根递增圆角柱 + 基准线
+            raster_rrect(cv, Rect(5.2f * u, 12.8f * u, 3.0f * u, 5.7f * u), white, 1.0f * u);
+            raster_rrect(cv, Rect(10.5f * u, 8.8f * u, 3.0f * u, 9.7f * u), white, 1.0f * u);
+            raster_rrect(cv, Rect(15.8f * u, 5.5f * u, 3.0f * u, 13.0f * u), white, 1.0f * u);
+            line(4.2f, 18.8f, 19.8f, 18.8f, 1.6f);
+            break;
+        case SystemIcon::Trash:     // 垃圾桶：盖 + 提手 + 桶身 + 竖纹
+            line(5.2f, 7.2f, 18.8f, 7.2f, 1.8f);
+            line(9.5f, 4.8f, 14.5f, 4.8f, 1.8f);
+            line(9.5f, 4.8f, 9.5f, 7.2f, 1.6f);
+            line(14.5f, 4.8f, 14.5f, 7.2f, 1.6f);
+            line(6.8f, 7.2f, 7.6f, 18.6f, 1.7f);
+            line(17.2f, 7.2f, 16.4f, 18.6f, 1.7f);
+            line(7.6f, 18.6f, 16.4f, 18.6f, 1.7f);
+            line(10.4f, 10.4f, 10.7f, 15.8f, 1.5f);
+            line(13.6f, 10.4f, 13.3f, 15.8f, 1.5f);
+            break;
+        case SystemIcon::Warning:   // 警告：三角框 + 感叹号
+            line(12.0f, 4.6f, 4.4f, 18.6f, 1.8f);
+            line(12.0f, 4.6f, 19.6f, 18.6f, 1.8f);
+            line(4.4f, 18.6f, 19.6f, 18.6f, 1.8f);
+            line(12.0f, 9.6f, 12.0f, 13.8f, 1.8f);
+            dot(12.0f, 16.3f, 1.1f);
+            break;
+        case SystemIcon::Loader:
+            raster_arc(cv, 12 * u, 12 * u, 7.4f * u, 2.0f * u, white, -float(M_PI) * 0.5f, float(M_PI) * 1.5f, 0.0f);
+            break;
+        default: return mask;
+    }
+    // 临时画布黑底白字：画过的地方 R = 覆盖度×255，直接当 8bit 掩膜搬走
+    mask.width = mask.height = side;
+    mask.alpha.resize(size_t(side) * size_t(side));
+    for (int y = 0; y < side; ++y)
+        for (int x = 0; x < side; ++x)
+            mask.alpha[size_t(y) * side + x] = buffer[(size_t(y) * side + x) * 4u + CH_R];
+    return mask;
 #elif defined(AINO_PLATFORM_UNIX)
     return x11_load_system_icon(icon, size);
 #else
@@ -18746,36 +26035,60 @@ int system_icon_worker_entry(int argc, char** argv) {
 bool Ui::system_icon(SystemIcon icon, const Rect& box, const Color& color) {
     if (impl->measure_on) { impl->measure_add(box); return true; }
     if (!impl->canvas || box.empty() || color.a == 0) return false;
-#if defined(AINO_PLATFORM_WINDOWS) || defined(AINO_PLATFORM_MACOS) || defined(AINO_PLATFORM_UNIX)
+#if defined(AINO_PLATFORM_WINDOWS) || defined(AINO_PLATFORM_MACOS) || defined(AINO_PLATFORM_UNIX) || defined(AINO_PLATFORM_ANDROID)
     const Rect physical = impl->xf_phys(box);
     const int size = std::max(1, int(std::floor(std::min(physical.w, physical.h))));
     const uint64_t key = uint64_t(icon) << 32 | uint32_t(size);
     // 按线程缓存栅格化结果，复用时只混合像素；尺寸变化不保留系统 DC、字体或 NSImage。
-    static thread_local std::unordered_map<uint64_t, detail::SystemIconMask> masks;
+    static thread_local std::unordered_map<uint64_t, std::shared_ptr<const detail::SystemIconMask>> masks;
     static thread_local size_t mask_bytes = 0;
+    static thread_local std::unordered_map<uint64_t, std::chrono::steady_clock::time_point> failures;
 #ifdef AINO_PLATFORM_UNIX
     static thread_local std::string last_theme;
     const auto current_theme = detail::x11_effective_icon_theme();
-    if (last_theme != current_theme) { masks.clear(); mask_bytes = 0; last_theme = current_theme; }
+    if (last_theme != current_theme) {
+        masks.clear();
+        failures.clear();
+        mask_bytes = 0;
+        last_theme = current_theme;
+    }
 #endif
     if (size > 512 || size_t(icon) >= size_t(SystemIcon::Count)) return false;
     auto found = masks.find(key);
     if (found == masks.end()) {
+        const auto now = std::chrono::steady_clock::now();
+        auto failure = failures.find(key);
+        if (failure != failures.end() && now < failure->second)
+            return false;
         auto loaded = detail::load_system_icon(icon, size);
+        if (loaded.alpha.empty()) {
+            // Retry only on a future requested frame; no timer or idle wakeup.
+            // Do not cache an empty bitmap permanently after a transient failure.
+            if (failure == failures.end()) {
+                if (failures.size() >= 512)
+                    failures.erase(failures.begin());
+                std::fprintf(stderr, "[aino] System icon %u unavailable at %d px\n", unsigned(icon), size);
+            }
+            failures[key] = now + std::chrono::seconds(1);
+            return false;
+        }
+        failures.erase(key);
         const size_t cost = loaded.alpha.capacity();
         constexpr size_t budget = 8u << 20;
         while (!masks.empty() && (masks.size() >= 512 || mask_bytes + cost > budget)) {
-            auto old = masks.begin(); mask_bytes -= old->second.alpha.capacity(); masks.erase(old);
+            auto old = masks.begin(); mask_bytes -= old->second->alpha.capacity(); masks.erase(old);
         }
-        found = masks.emplace(key, std::move(loaded)).first;
+        found = masks.emplace(key, std::make_shared<detail::SystemIconMask>(std::move(loaded))).first;
         mask_bytes += cost;
     }
-    const auto& mask = found->second;
+    const auto& mask = *found->second;
     if (mask.alpha.empty()) return false;
     const int left = int(std::floor(physical.cx() - mask.width * .5f));
     const int top = int(std::floor(physical.cy() - mask.height * .5f));
+    if (impl->record_shape(detail::PaintOp::Icon, Rect(float(left), float(top), float(mask.width),
+                           float(mask.height)), color, 0, 0, 0, {}, found->second)) return true;
     // 居中的掩膜尺寸不超过 box；一次计算画布与当前裁剪区的交集，避免逐像素判界。
-    Canvas& cv = *impl->canvas;
+    Canvas& cv = impl->raster();
     int x0 = left, x1 = left + mask.width;
     int y0 = top,  y1 = top + mask.height;
     if (x0 < 0) x0 = 0;
