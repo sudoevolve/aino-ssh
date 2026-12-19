@@ -1,6 +1,12 @@
 // 默认离线；SSH 的 --local-transfer 额外验证本机测试服务器，不读取用户连接配置。
 #include <fstream>
 #include <iterator>
+#if defined(_MSC_VER)
+// 探针把应用源码和全部测试局部变量放进一个翻译单元，默认 1MB 栈在 Release 下会
+// 栈溢出（0xC00000FD，表现为 --local-transfer 退出码 3221225725）。测试进程把栈
+// 放大到 16MB；仅影响这个探针可执行文件，不改变应用产物。
+#pragma comment(linker, "/STACK:16777216")
+#endif
 #define WinMain aino_ssh_entry
 #include "../../src/ssh_client.cpp"
 #undef WinMain
