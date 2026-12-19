@@ -88,6 +88,50 @@ static bool commit_profile(App& app, const Profile& p, int index) {
     return app.profile_ok;
 }
 
+__declspec(noinline) static void probe_terminal_keyboard(ExampleFrame& f) {
+    // 终端持有键盘焦点时，Tab 属于远端 shell，不能被 aino 的键盘无障碍
+    // 焦点遍历抢走；否则焦点落到工具栏第一个按钮，随后的 Enter/空格会误触发它。
+    App app;
+    auto session = std::make_shared<Session>();
+    session->ui_scope = 120;
+    session->title = "keyboard";
+    session->host = "host.example";
+    session->user = "demo";
+    session->term_focus = true;
+    app.tabs.push_back(session);
+    app.active = 0;
+    app.show_start = false;
+    auto workspace = [&] { draw_workspace(f.ui, app, f.ui.theme()); };
+    aino::detail::drop_focus(f.ui.impl);
+    f.frame(workspace);
+    aino::Input tab;
+    tab.key_pressed[aino::KEY_TAB] = true;
+    tab.text_input = "\t";   // Windows / X11 同帧还会把 Tab 作为文本送来
+    f.frame(workspace, tab);
+    expect(f.ui.impl->focus_id == 0 && session->term_focus,
+           "Tab in terminal stays with the terminal instead of moving aino focus");
+    const bool sidebar = app.sidebar_open;
+    aino::Input enter;
+    enter.key_pressed[aino::KEY_ENTER] = true;
+    f.frame(workspace, enter);
+    expect(app.sidebar_open == sidebar, "terminal Enter does not activate a toolbar control");
+    aino::Input space;
+    space.key_pressed[aino::KEY_SPACE] = true;
+    space.text_input = " ";
+    f.frame(workspace, space);
+    expect(app.sidebar_open == sidebar && f.ui.impl->focus_id == 0,
+           "terminal Space does not activate a toolbar control");
+    // 终端不再持有焦点时，Tab 焦点遍历应照常工作，避免修复把无障碍整体关掉。
+    session->term_focus = false;
+    aino::detail::drop_focus(f.ui.impl);
+    f.frame(workspace);
+    aino::Input tab_plain;
+    tab_plain.key_pressed[aino::KEY_TAB] = true;
+    f.frame(workspace, tab_plain);
+    expect(f.ui.impl->focus_id != 0, "Tab focus traversal still works outside the terminal");
+    app.shutdown_all();
+}
+
 int main(int argc, char** argv) {
     // 所有持久化回归都重定向到专用目录；写入前先验证每条路径，失败即退出。
     struct TemporaryHome {
@@ -497,6 +541,7 @@ int main(int argc, char** argv) {
         g_block_input = false;
         app.shutdown_all();
     }
+    probe_terminal_keyboard(f);
     if (argc > 1 && std::string(argv[1]) == "--local-transfer") {
         Session session;
         std::string error;

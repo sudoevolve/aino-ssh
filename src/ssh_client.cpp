@@ -1961,11 +1961,18 @@ void handle_term_keys(aino::Ui& ui, Session& a) {
     }
 
     if (!in.text_input.empty()) {
+        // Windows / X11 后端会同时把 Tab 放进 text_input（供多行输入框保留缩进），
+        // 而终端在下面的 KEY_TAB 分支里按 Shift 区分 \t / \x1b[Z。这里先滤掉 Tab，
+        // 否则按一次 Tab 会向远端发出两个制表符。
         std::string text;
-        if (in.alt() && !in.ctrl())
-            text.push_back('\x1b');
-        text += in.text_input;
-        send_key(a, text);
+        for (char ch : in.text_input)
+            if (ch != '\t')
+                text.push_back(ch);
+        if (!text.empty()) {
+            if (in.alt() && !in.ctrl())
+                text.insert(text.begin(), '\x1b');
+            send_key(a, text);
+        }
     }
 
     // 下面这些键按"这一帧应该生效几次"发：长按退格/方向键时，一帧里可能挤进
@@ -1977,6 +1984,11 @@ void handle_term_keys(aino::Ui& ui, Session& a) {
     }
     if (in.key_times(aino::KEY_TAB) > 0) {
         send_key(a, in.shift() ? "\x1b[Z" : "\t");
+        // Tab 已作为终端输入发给远端。清掉本帧的 KEY_TAB，否则 aino 帧末的
+        // 键盘无障碍焦点遍历会把它再当成"下一个控件"，把焦点从终端偷到工具栏
+        // 第一个按钮上；之后在终端里按 Enter/空格会误触发那个控件。
+        ui.impl->input.key_pressed[aino::KEY_TAB] = false;
+        ui.impl->input.key_repeat[aino::KEY_TAB] = 0;
         return;
     }
     if (const int n = in.key_times(aino::KEY_BACKSPACE); n > 0) {
