@@ -2572,6 +2572,8 @@ void draw_sftp(aino::Ui& ui, Session& session, const aino::Theme& theme, const R
     const Rect local_path(inner_x, footer.y + 74, inner_w - 53, 26);
     Style local_style = Style().hint("本地保存目录");
     local_style.disabled = g_block_input || session.file_menu.open;
+    if (!local_style.disabled && input.pressed[0] && local_path.contains(input.mouse))
+        g_text_input_pressed = true;
     ui.input(download_dir, local_path, local_style);
     ui.tooltip(local_path, "下载文件保存到此目录");
     if (action("浏览", {footer.right() - 59, footer.y + 74, 47, 26}, true)) {

@@ -190,6 +190,21 @@ __declspec(noinline) static void probe_mouse_focus(ExampleFrame& f) {
     expect(session->term_focus && f.ui.impl->focus_id == 0,
            "clicking the terminal takes the keyboard back from the sidebar field");
 
+    // SFTP 侧栏里的本地保存目录输入框同样是文本输入。
+    app.sidebar_page = 1;
+    app.download_dir.clear();
+    f.frame(workspace);
+    f.click(workspace, 80, 588);
+    expect(!session->term_focus && f.ui.impl->focus_id != 0,
+           "clicking the SFTP local directory field gives it the keyboard");
+    aino::Input dir_type;
+    dir_type.text_input = "d";
+    f.frame(workspace, dir_type);
+    expect(app.download_dir == "d", "typing edits the SFTP local directory field");
+    f.click(workspace, 520, 320);
+    expect(session->term_focus && f.ui.impl->focus_id == 0,
+           "clicking the terminal takes the keyboard back from the SFTP field");
+
     // 关闭模态框（如连接编辑器）后，键盘回到活动会话终端，不留在已消失的控件上。
     session->term_focus = false;
     app.editor_open = true;
