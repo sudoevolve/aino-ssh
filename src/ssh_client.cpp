@@ -2051,6 +2051,9 @@ void handle_term_keys(aino::Ui& ui, Session& a) {
 // =============================================================================
 // 有弹窗时，底下的页面只画不接受输入。
 bool g_block_input = false;
+// 本帧鼠标按下是否落在文本输入框（侧栏搜索、SFTP 路径/过滤框）上，由各输入框绘制处登记。
+// 终端拥有键盘时，点按钮/列表等动作控件不应把键盘抢走；只有点文本输入框才把键盘交给它。
+bool g_text_input_pressed = false;
 
 bool tool_button(aino::Ui& ui, const std::string& label, const Rect& r, bool danger) {
     Style style;
@@ -2408,6 +2411,8 @@ void draw_sftp(aino::Ui& ui, Session& session, const aino::Theme& theme, const R
         session.path_edit = session.sftp_path;
     Style path_style = Style().hint("输入远程路径后按回车");
     path_style.disabled = g_block_input || session.file_menu.open || !ready;
+    if (!path_style.disabled && input.pressed[0] && path.contains(input.mouse))
+        g_text_input_pressed = true;
     ui.input(&session.path_edit, path, path_style);
     if (!g_block_input && !session.file_menu.open && session.path_focus && input.key_pressed[aino::KEY_ENTER] && can_browse) {
         enter_dir(session, session.path_edit);
@@ -2417,6 +2422,8 @@ void draw_sftp(aino::Ui& ui, Session& session, const aino::Theme& theme, const R
 
     Style filter_style = Style().hint("在当前目录中查找");
     filter_style.disabled = g_block_input || session.file_menu.open;
+    if (!filter_style.disabled && input.pressed[0] && filter.contains(input.mouse))
+        g_text_input_pressed = true;
     if (ui.search_field(&session.file_filter, filter, filter_style))
         session.reset_file_scroll = true;
     const auto rows = sftp_rows(ui, session, width - 10);
@@ -2691,6 +2698,7 @@ void draw_prompt(aino::Ui& ui, Session& a, const aino::Theme& th) {
     a.confirm_delete = false;
     a.prompt = Prompt::None;
     a.prompt_text.clear();
+    a.term_focus = true; // 对话框关闭后键盘回到终端
     aino::detail::drop_focus(ui.impl);
     ui.request_animation_frame();
 }
@@ -2778,6 +2786,8 @@ struct App {
     int ask_index = -1;
     std::string ask_pass;
     bool ask_reveal = false;
+    // 上一帧是否有模态框（编辑器/补密码）；关闭时把键盘还给终端。
+    bool modal_was_open = false;
 
     std::string download_dir;
     bool native_file_drop = false;
@@ -2814,6 +2824,9 @@ struct App {
             active = std::min(active, int(tabs.size()) - 1);
             if (active < 0)
                 active = 0;
+            // 关闭当前标签后，键盘回到新的活动会话终端（除非正在显示启动页）。
+            if (!show_start && active >= 0 && active < int(tabs.size()))
+                tabs[size_t(active)]->term_focus = true;
         }
     }
 
@@ -2896,6 +2909,9 @@ void open_session(App& app, const Profile& p, const std::string& pass) {
     s->title = !p.name.empty() ? p.name : (!s->user.empty() ? s->user + "@" + s->host : s->host);
     s->clip = &app.clip;
     s->term_focus = true;
+    // 新会话的终端接管键盘，清掉弹窗/按钮可能留下的控件焦点。
+    if (app.win)
+        aino::detail::drop_focus(app.win->ui().impl);
     s->engine.set_wake([w = app.win] {
         if (w)
             w->wake();
@@ -3282,7 +3298,10 @@ void draw_workspace_sidebar(aino::Ui& ui, App& app, const aino::Theme& theme, co
         }
         return;
     }
-    ui.search_field(&app.profile_filter, {area.x + 12, area.y + 58, area.w - 24, 30},
+    const Rect profile_search(area.x + 12, area.y + 58, area.w - 24, 30);
+    if (!g_block_input && ui.input().pressed[0] && profile_search.contains(ui.input().mouse))
+        g_text_input_pressed = true;
+    ui.search_field(&app.profile_filter, profile_search,
                     style.hint("搜索名称、主机、用户"));
     const auto path_lines = wrap_text(ui, display_path(ssh_config_path()), 10.5f, area.w - 56);
     const float footer_h = 48 + float(path_lines.size()) * 15;
@@ -3728,9 +3747,9 @@ void session_frame(aino::Ui& ui, Session& a, App& app, const aino::Theme& th, co
         return std::pair<int, int>{first + std::clamp(row, 0, a.term.rows - 1), column};
     };
     if (in.pressed[0] && !menu_was_open) {
-        a.term_focus = over_term;
         a.selecting = over_term;
         if (over_term) {
+            a.term_focus = true;
             const auto [line, column] = pointer_cell();
             aino::detail::drop_focus(ui.impl);
             if (in.shift() && a.term.has_selection())
@@ -3738,6 +3757,15 @@ void session_frame(aino::Ui& ui, Session& a, App& app, const aino::Theme& th, co
             else
                 a.term.sel_begin(line, column);
             ui.request_animation_frame();
+        } else if (!terminal_enabled || g_text_input_pressed) {
+            // 点在输入框上（或终端当前不可用）：键盘交给该控件。
+            a.term_focus = false;
+        } else {
+            // 点在工具栏按钮、标签、侧栏或文件列表等动作控件上：动作在松开时照常执行，
+            // 但键盘继续归终端；清掉 aino 刚在按下时给该控件加的键盘焦点，
+            // 防止之后在终端里按 Enter/空格又把它激活一次。
+            a.term_focus = true;
+            aino::detail::drop_focus(ui.impl);
         }
     }
     if (a.selecting && terminal_enabled && (in.down[0] || in.released[0])) {
@@ -3805,7 +3833,24 @@ void draw_workspace(aino::Ui& ui, App& app, const aino::Theme& th) {
         const auto& session = *app.tabs[size_t(app.active)];
         session_modal = session.confirm_delete || session.prompt != Prompt::None;
     }
-    g_block_input = app.modal_open() || session_modal;
+    const bool modal_now = app.modal_open();
+    if (app.modal_was_open && !modal_now && !app.show_start &&
+        app.active >= 0 && app.active < int(app.tabs.size())) {
+        // 关闭连接编辑器/补密码框后，键盘回到当前活动会话的终端。
+        app.tabs[size_t(app.active)]->term_focus = true;
+        aino::detail::drop_focus(ui.impl);
+    }
+    app.modal_was_open = modal_now;
+    g_block_input = modal_now || session_modal;
+    g_text_input_pressed = false;
+    // 终端拥有键盘时，aino 控件不应保留键盘焦点：否则回车/空格在发给远端的同时
+    // 还会再次激活之前用鼠标点过（或键盘遍历到）的控件。点文本输入框时，
+    // 下方的点击分支已经把 term_focus 交给输入框（见 session_frame）。
+    if (!g_block_input && !app.show_start && app.active >= 0 && app.active < int(app.tabs.size())) {
+        const auto& active = *app.tabs[size_t(app.active)];
+        if (active.term_focus && ui.impl->focus_id != 0)
+            aino::detail::drop_focus(ui.impl);
+    }
     draw_toolbar(ui, app, th);
     g_block_input = app.modal_open() || session_modal;
     const auto layout = workspace_layout(ui, app);

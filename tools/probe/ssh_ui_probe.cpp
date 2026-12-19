@@ -132,6 +132,75 @@ __declspec(noinline) static void probe_terminal_keyboard(ExampleFrame& f) {
     app.shutdown_all();
 }
 
+__declspec(noinline) static void probe_mouse_focus(ExampleFrame& f) {
+    // 鼠标点工具栏等动作控件后，动作只执行一次，键盘仍归终端；随后 Enter/空格/Tab
+    // 不能在终端里再次触发该控件。点文本输入框时键盘才交给输入框，再点终端收回。
+    App app;
+    auto session = std::make_shared<Session>();
+    session->ui_scope = 140;
+    session->title = "focus";
+    session->host = "host.example";
+    session->user = "demo";
+    session->term_focus = true;
+    app.tabs.push_back(session);
+    app.active = 0;
+    app.show_start = false;
+    app.sidebar_open = true;
+    app.sidebar_page = 0;
+    auto workspace = [&] { draw_workspace(f.ui, app, f.ui.theme()); };
+    aino::detail::drop_focus(f.ui.impl);
+    f.frame(workspace);
+
+    const bool before = app.sidebar_open;
+    f.click(workspace, 28, 28);
+    expect(app.sidebar_open != before, "clicking the sidebar toggle still toggles once");
+    expect(session->term_focus && f.ui.impl->focus_id == 0,
+           "clicking a toolbar button leaves keyboard focus with the terminal");
+    const bool after_click = app.sidebar_open;
+    aino::Input enter;
+    enter.key_pressed[aino::KEY_ENTER] = true;
+    f.frame(workspace, enter);
+    expect(app.sidebar_open == after_click && f.ui.impl->focus_id == 0,
+           "Enter after a toolbar click stays in the terminal instead of re-activating the button");
+    aino::Input space;
+    space.key_pressed[aino::KEY_SPACE] = true;
+    space.text_input = " ";
+    f.frame(workspace, space);
+    expect(app.sidebar_open == after_click && f.ui.impl->focus_id == 0,
+           "Space after a toolbar click stays in the terminal instead of re-activating the button");
+    aino::Input tab;
+    tab.key_pressed[aino::KEY_TAB] = true;
+    tab.text_input = "\t";
+    f.frame(workspace, tab);
+    expect(f.ui.impl->focus_id == 0 && session->term_focus,
+           "Tab after a toolbar click still belongs to the terminal");
+
+    // 侧栏搜索框是文本输入：点它时键盘归输入框（终端停止接收按键），输入进入过滤框。
+    app.sidebar_open = true;
+    app.sidebar_page = 0;
+    f.frame(workspace);
+    f.click(workspace, 120, 128);
+    expect(!session->term_focus && f.ui.impl->focus_id != 0,
+           "clicking a sidebar text field gives it the keyboard");
+    aino::Input type;
+    type.text_input = "x";
+    f.frame(workspace, type);
+    expect(app.profile_filter == "x", "typing edits the focused sidebar field");
+    f.click(workspace, 520, 320);
+    expect(session->term_focus && f.ui.impl->focus_id == 0,
+           "clicking the terminal takes the keyboard back from the sidebar field");
+
+    // 关闭模态框（如连接编辑器）后，键盘回到活动会话终端，不留在已消失的控件上。
+    session->term_focus = false;
+    app.editor_open = true;
+    f.frame(workspace);
+    app.editor_open = false;
+    f.frame(workspace);
+    expect(session->term_focus && f.ui.impl->focus_id == 0,
+           "closing the connection editor returns keyboard focus to the terminal");
+    app.shutdown_all();
+}
+
 int main(int argc, char** argv) {
     // 所有持久化回归都重定向到专用目录；写入前先验证每条路径，失败即退出。
     struct TemporaryHome {
@@ -542,6 +611,7 @@ int main(int argc, char** argv) {
         app.shutdown_all();
     }
     probe_terminal_keyboard(f);
+    probe_mouse_focus(f);
     if (argc > 1 && std::string(argv[1]) == "--local-transfer") {
         Session session;
         std::string error;
